@@ -8,11 +8,13 @@ import json
 import os
 import re
 import select
+import stat
 import time
 import uuid
 
-from _common import (DutyRefused, HandoffRefused, LedgerError, core_get, core_record, descends_from, duty_add, duty_rows,
-                     handoff_recheck, ledger_dir, ledger_update, private_dir, read_record, write_private)
+from _common import (DUTY_KINDS, DUTY_NAME, DutyRefused, HandoffRefused, LedgerError, core_get, core_record, descends_from,
+                     duty_add, duty_damage, duty_rows, duty_writer, handoff_recheck, ledger_dir, ledger_read, ledger_update,
+                     private_dir, read_record, write_private)
 
 WORD_CHARS = 4000  # the text of a note
 INPUT_BYTES = 4 * 1024 * 1024
@@ -22,14 +24,16 @@ SCHEDULE_SECONDS = 5  # the wait for the transcript row of a scheduled prompt
 TAIL_BYTES = 1024 * 1024
 AGY_TAIL_BYTES = 8 * 1024 * 1024  # a typed text can be far back when the end of a background command gives it again
 # The openers that a harness or the kit puts before a notice, beside the forwarded <hc> messages (spawn.FORWARDED_TAG).
-NOTICE = re.compile(r"<(?:task-notification|system-reminder|cross-session-message|teammate-message|agent-message"
-                    r"|local-command-(?:stdout|stderr|caveat)|herdr-task-notification|herdr-task-ledger)(?:\s[^<>]*)?>")
+NOTICE_TAGS = ("task-notification|system-reminder|cross-session-message|teammate-message|agent-message"
+               "|local-command-(?:stdout|stderr|caveat)|herdr-task-notification|herdr-task-ledger")
+NOTICE = re.compile(rf"<(?:{NOTICE_TAGS})(?:\s[^<>]*)?>")
 # Claude Code marks a pasted text with these two lines. hc also pastes, so a forwarded message comes inside them.
 PASTE = re.compile(r'<pasted_content id="([^"]*)">(.*)</pasted_content id="\1">', re.DOTALL)
 
 
 def one_message(text):
-    """True when the whole text is one forwarded message or one notice. A second tag of its name makes it unclear."""
+    """True when the whole text is one forwarded message or one notice. A second closing tag of its name makes it unclear:
+    the owner can have typed between two messages. A further opening tag is text of the message."""
     from spawn import FORWARDED_TAG
     paste = PASTE.fullmatch(text.strip())
     text = (paste[2] if paste else text).strip()
@@ -37,7 +41,7 @@ def one_message(text):
     if not opener:
         return False
     name = re.match(r"</?([a-z-]+)", opener.group())[1]
-    return text.endswith(f"</{name}>") and re.findall(rf"<(/?){name}[\s>]", text) == ["", "/"]
+    return text.endswith(f"</{name}>") and len(re.findall(rf"</{name}[\s>]", text)) == 1
 
 
 def answer_words(rows):
@@ -247,16 +251,16 @@ def _missed_dir(space):
     return os.path.join(ledger_dir(space), "missed-words")
 
 
-def missed(space):
-    """The missed notes, oldest first."""
+def missed(space, names=None, opener=None):
+    """The missed notes, oldest first. `names`: only these files of the folder."""
     notes = []
     try:
-        names = os.listdir(_missed_dir(space))
+        names = os.listdir(_missed_dir(space)) if names is None else names
     except OSError:  # also LedgerError: no space
         names = []
     for name in names:
         try:
-            with open(os.path.join(_missed_dir(space), name), encoding="utf-8") as f:
+            with open(os.path.join(_missed_dir(space), name), encoding="utf-8", opener=opener) as f:
                 note = json.load(f)
         except (OSError, ValueError):
             continue
@@ -273,3 +277,53 @@ def drop_missed(space, name):
         pass
     except OSError as exc:
         raise LedgerError(f"cannot remove the missed note {name}: {exc}") from exc
+
+
+# ---- When the newest text came in ----
+
+def _whole_row(name, row):
+    """True when a sound row is also as its writers make it: duty_add, _write and sort_word of duty.py. A note whose kind
+    or `auto` is damaged must not pass for a row of another kind."""
+    kind, auto = row.get("kind"), row.get("auto")
+    return bool(DUTY_NAME.fullmatch(name) and kind in DUTY_KINDS and row.get("at") and isinstance(row.get("text"), str)
+                and (auto is None or auto is True)
+                and ("source" not in row or kind == "word" and auto)  # only _write sets it
+                and (kind == "word" or not auto or isinstance(row.get("word"), str)))  # sort_word names the word
+
+
+def _own_file(path, flags):
+    """An opener for newest_typed: only a regular file of this user, no link, and no wait for the writer of a pipe. The
+    check is on the file that is open, so nothing can take its place before the read."""
+    fd = os.open(path, flags | os.O_NOFOLLOW | os.O_NONBLOCK)
+    st = os.fstat(fd)
+    if not stat.S_ISREG(st.st_mode) or st.st_uid != os.getuid():
+        os.close(fd)
+        raise OSError(f"{path} is not a regular file of this user")
+    return fd
+
+
+def newest_typed(space, pane, created_ms):
+    """When the newest text came in at the prompt of `space`, whose coordinator is `pane`: {"newest": seconds since 1970,
+    "texts", "open", "missed": counts}. It never gives a text and writes nothing. In each doubt it raises: a book that is
+    missing or damaged, or a pane for which record() writes nothing, does not say that no text came in."""
+    if duty_writer({"address": pane, "created_ms": created_ms, "labels": {"herdr.space": space}}, space, _own_file):
+        raise DutyRefused("the pane has no record as the coordinator of this space, so its typed texts are not noted")
+    for folder in (ledger_dir(space), _missed_dir(space)):
+        st = os.lstat(folder)
+        if not stat.S_ISDIR(st.st_mode) or st.st_uid != os.getuid() or not os.access(folder, os.R_OK | os.W_OK | os.X_OK):
+            raise DutyRefused(f"{folder} is no folder that this user can write, so a typed text can be missing")
+    data = ledger_read(space, opener=_own_file)
+    rows = duty_rows(data)
+    if duty_damage(data) or not all(_whole_row(name, row) for name, row in rows.items()):
+        raise DutyRefused("the duty book has a damaged row")
+    words = [row for row in rows.values() if row["kind"] == "word"]
+    names = {name for name in os.listdir(_missed_dir(space)) if name.endswith(".json")}  # each other file is no note
+    notes = missed(space, names, _own_file)
+    if names != {f"{note['id']}.json" for note in notes}:
+        raise DutyRefused("a missed note cannot be read, or the notes changed during the reading")
+    times = [row["at"] for row in (*words, *notes)]
+    if not words or not all(0 < at < 1e11 for at in times):
+        raise DutyRefused("a typed text has no time" if words else "the duty book holds no typed text at all")
+    # A missed note that was removed leaves no other trace than the time of its folder.
+    return {"newest": max(*times, os.stat(_missed_dir(space)).st_mtime), "texts": len(words),
+            "open": sum(not row.get("closed") for row in words), "missed": len(notes)}

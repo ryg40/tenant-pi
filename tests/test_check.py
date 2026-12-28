@@ -7,6 +7,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from unittest.mock import patch
 
@@ -102,10 +103,10 @@ class CheckTests(Fixture):
 
     def test_stamp_path_git_failure_keeps_checks_green(self):
         real_run = check.run
-        def failed_git(command, root, env=None, timeout=None):
+        def failed_git(command, root, env=None, timeout=None, stop=None):
             if "--git-common-dir" in command:
                 return subprocess.CompletedProcess(command, 1, stdout="", stderr="fixture failure")
-            return real_run(command, root, env, timeout=timeout)
+            return real_run(command, root, env, timeout=timeout, stop=stop)
 
         with patch.object(check, "run", side_effect=failed_git) as run:
             code, lines, err = self.invoke("--all")
@@ -189,6 +190,49 @@ class CheckTests(Fixture):
         code, lines, err = self.invoke()
         self.assertEqual(code, 0, err)
         self.assertIn("packages/servr/app npm test: passed", lines)
+
+    def test_the_npm_suites_of_a_sveltekit_app_run_one_after_the_other(self):
+        app, other = self.root / "packages/servr/app", self.root / "packages/zeta"
+        # Each suite fails when the other one holds the folder, as two runs of `svelte-kit sync` can. The first one
+        # also waits for the independent package, which must get the second worker.
+        wait = "for i in $(seq 40); do test -e ../../zeta/ran && break; sleep 0.05; done; test -e ../../zeta/ran"
+        suite = "echo svelte-kit sync && mkdir busy && sleep 0.2 && rmdir busy"
+        for folder, scripts in ((app, {"test": f"{suite} && {wait}", "typecheck": suite}), (other, {"test": "touch ran"})):
+            folder.mkdir(parents=True)
+            (folder / "package.json").write_text(json.dumps({"name": folder.name, "scripts": scripts}))
+        self.commit()
+        code, lines, err = self.invoke("--all", "--jobs", "2")
+        self.assertEqual(code, 0, err)
+        places = [lines.index(f"packages/{suite}: passed")
+                  for suite in ("servr/app npm test", "servr/app npm run typecheck", "zeta npm test")]
+        self.assertEqual(places, sorted(places))
+
+    def test_a_suite_that_is_stopped_at_its_limit_leaves_no_descendant(self):
+        # The descendant ignores SIGTERM, and its parent waits for it. It ends when its folder is gone.
+        sleep = ("import subprocess, unittest\nclass Sleep(unittest.TestCase):\n    def test_sleep(self):\n"
+                 "        subprocess.run(['sh', '-c', 'trap \"\" TERM; while echo >> beats; do sleep 0.1; done'])\n")
+        # The same one again, below a check that a test starts: that check gives its suites sessions of their own.
+        nested = self.root / "nested"
+        for folder in (self.root, nested):
+            (folder / "tests").mkdir(parents=True, exist_ok=True)
+            (folder / "tests/test_sleep.py").write_text(sleep)
+        (self.root / "tests/test_nested.py").write_text(
+            f"import pathlib, sys, unittest\nsys.path.insert(0, {str(Path(check.__file__).parent)!r})\nimport check\n"
+            "class Nested(unittest.TestCase):\n    def test_nested(self):\n"
+            "        check.main(['--all'], root=pathlib.Path('nested').resolve())\n")
+        # Not by PID: a dead child that nobody has collected yet still answers.
+        beats = [folder / "beats" for folder in (self.root, nested)]
+        for limit in ("2", "8", "30"):  # A slow machine needs more time to start both descendants.
+            with patch.object(check, "STOP_GRACE", 1.5):
+                code, _, err = self.invoke("--all", "--jobs", "4", "--shard-timeout", limit)
+            self.assertEqual(code, 1)
+            for name in ("sleep", "nested"):
+                self.assertIn(f"unittest tests.test_{name}: FAILED (timed out after {limit}s)", err)
+            if all(path.exists() for path in beats):
+                break
+        sizes = [path.stat().st_size for path in beats]
+        time.sleep(0.5)
+        self.assertEqual(sizes, [path.stat().st_size for path in beats])
 
     def test_no_git_fast_tier_reports_no_stamp(self):
         (self.root / ".git").rename(self.root / "git-metadata")

@@ -29,6 +29,8 @@ with open(os.environ["FAKE_LOG"], "a") as f:
 code = int(os.environ.get({var!r}, "0"))
 if name == "ask.py" and os.environ.get("FAKE_ASK_OUT"):
     print(os.environ["FAKE_ASK_OUT"] * int(os.environ.get("FAKE_ASK_REPEAT", "1")))
+if name == "watch.py":
+    print(os.environ.get("FAKE_WATCH_OUT", ""))
 if name == "spawn.py" and code == 0:
     print(json.dumps({{"pane_id": "w:task", "name": "proj-worker-1", "say": "proj/worker1", "harness": "claude",
                       "model": "m", "thinking": "high"}}))
@@ -92,6 +94,18 @@ class Delegate(unittest.TestCase):
                 self.assertEqual(sends[0][sends[0].index("--file") + 1], self.task)
                 self.assertEqual(p.returncode, ask if watch is None else watch, p.stdout + p.stderr)
                 self.assertEqual(any(c[0] == "watch.py" for c in calls), watch is not None)
+
+    def test_a_stop_after_the_send_goes_to_the_wait_and_a_refused_send_does_not(self):
+        shown = "BLOCKED: the target stopped.\n--- screen tail ---\nWhich file?"
+        p, calls = self.run_delegate(FAKE_ASK_EXIT="4", FAKE_ASK_OUT=shown, FAKE_WATCH_EXIT="4")
+        self.assertEqual((p.returncode, [c[0] for c in calls].count("ask.py"), calls[-1][0]), (4, 1, "watch.py"))
+        self.assertIn("--stopped", calls[-1])
+        self.assertIn("Which file?", p.stdout)  # the wait itself read no screen
+        p, _ = self.run_delegate(FAKE_ASK_EXIT="4", FAKE_ASK_OUT=shown, FAKE_WATCH_EXIT="4",
+                                 FAKE_WATCH_OUT="BLOCKED: the pane waits.\n--- screen tail ---\n")
+        self.assertNotIn("Which file?", p.stdout)  # it read an empty screen of a later stop
+        p, calls = self.run_delegate(FAKE_ASK_EXIT="4", FAKE_ASK_OUT="NOT SENT: the target waits.")
+        self.assertEqual((p.returncode, calls[-1][0]), (4, "ask.py"))
 
     def test_a_failed_spawn_keeps_its_exit_code_and_sends_nothing(self):
         p, calls = self.run_delegate(FAKE_SPAWN_EXIT="5")

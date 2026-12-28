@@ -50,7 +50,7 @@ Each Herdr worker, researcher and reviewer pane is its own session. So "the last
 Read in this order:
 
 1. Build the set of keys of the current project ([Project keys](#project-keys)).
-2. List more sessions than N (default N is 10), for example 3N, with the OpenViking `list` tool: `uri=<sessions directory>, sort_by=mtime, sort_order=desc, limit=3N`. The list holds the sessions of each project, so N entries are not enough.
+2. List more sessions than N (default N is 10), for example 3N, with the OpenViking `list` tool: `uri=<sessions directory>, sort_by=mtime, sort_order=desc, limit=3N`. The list holds the sessions of each project, so N entries are not enough. A Pi pane that the kit starts has no `list`: run the retro in a pane that you start with `OPENVIKING_PI_TOOLS=` (herdr skill, `SPAWN.md`, "Smaller session starts").
 3. Read the `memory_diff.json` of each archive for the summary, and the first lines of `messages.jsonl` for the `peer_id`. A short session has no `history/` and no `memory_diff.json`: read the first and the last lines of `messages.jsonl` of that session for the summary and the `peer_id`.
 4. Keep a session when its `peer_id` is in the set of keys or starts with the main checkout key. Then cut to the N most recent. When fewer than N remain, list more sessions and filter again.
 5. Read the raw turns only for the categories that need tool calls: **Tool economy** and **Navigation**.

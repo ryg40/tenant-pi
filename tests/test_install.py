@@ -815,6 +815,7 @@ if sys.argv[1:2] == ['install'] and (failure := int(os.environ.get('FAKE_FAIL', 
                                       script=core / 'install.sh'))
         helper = cli.resolve()
         self.assertEqual(core.resolve() / 'packages/tenantext/skills/herdr/scripts/role_set.py', helper)
+        self.assertEqual(helper.with_name('place.py'), (self.home / '.local/bin/herdr-place').resolve())
         # The CLI link changed, not the shared skill link.
         self.assertEqual(full.resolve() / 'packages/tenantext/skills/herdr', installed.resolve())
         payload = json.dumps({'version': 1, 'space': 'sp-demo', 'roles': {'worker': {'model': 'claude/opus'}}})

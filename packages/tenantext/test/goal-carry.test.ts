@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { execFileSync, spawnSync } from "node:child_process";
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
+import { handoffRow } from "../shared/handoff-row.ts";
 import { GUARD, LIMIT, type Goal } from "../extensions/goal/rules.ts";
 
 const ROOT = join(import.meta.dirname, "..");
@@ -11,6 +12,10 @@ const CLAUDE_HOOK = join(ROOT, "claude-code", "scripts", "goal-carry.mjs");
 const AGY_HOOK = join(ROOT, "..", "agy", "hooks", "goal-carry.mjs");
 // The agy hook is in the full edition only: a clone without the agy package (the core edition) skips its cases.
 const AGY = existsSync(AGY_HOOK);
+const CLAUDE_ROW = join(ROOT, "claude-code", "scripts", "handoff-row.mjs");
+const AGY_LINE = join(ROOT, "..", "agy", "scripts", "statusline-ops-footer.mjs");
+
+const BELOW = `require("child_process").spawnSync(process.execPath, [process.argv[1]], { stdio: "inherit" })`;
 
 /** A scratch state folder with the record of space sp1, a fake `hc` that prints `<hc dir>/<id>.json`, and a transcript. */
 function scratch(t: TestContext) {
@@ -34,15 +39,22 @@ function scratch(t: TestContext) {
   const run = (hook: string, mode: string[], input: object, terminal = "tN") => JSON.parse(execFileSync("node", [hook, ...mode], {
     input: JSON.stringify(input),
     env: { PATH: `${join(root, "bin")}:${process.env.PATH}`, HOME: root, XDG_STATE_HOME: join(root, "state"),
-      HERDR_SKILL_STATE_DIR: join(root, "herdr"), HC_TERMINAL_ID: terminal },
+      HERDR_SKILL_STATE_DIR: join(root, "herdr"), HC_TERMINAL_ID: terminal }, timeout: 20_000,
   }).toString());
   const claude = (input: object = {}, terminal?: string) =>
     run(CLAUDE_HOOK, ["stop"], { session_id: "s1", transcript_path: transcript, prompt_id: "p1", last_assistant_message: "Step one.", background_tasks: [], ...input }, terminal);
   const prompt = (line: string) => run(CLAUDE_HOOK, ["prompt"], { session_id: "s1", prompt: line });
-  const agy = (input: object = {}, terminal?: string) =>
-    run(AGY_HOOK, [], { conversationId: "c1", transcriptPath: transcript, finalModelOutput: "Step one.", fullyIdle: true, executionNum: 0, ...input }, terminal);
+  /** `print`: the hook runs below a process with the argument -p, as in an `agy -p` run. */
+  const agy = (input: object = {}, terminal?: string, print = false) =>
+    run(...(print ? ["-e", [BELOW, "--", AGY_HOOK, "-p"]] : [AGY_HOOK, []]) as [string, string[]], { conversationId: "c1", transcriptPath: transcript, finalModelOutput: "Step one.", fullyIdle: true, executionNum: 0, ...input }, terminal);
   pane("tN", { "skill.role": "coordinator" });
-  return { pane, record, goal, rows, claude, prompt, agy };
+  /** The local file with the context limit, and an attempt record of handoff.py for the terminal tN. */
+  const limit = (text: string) => { mkdirSync(join(root, ".config/herdr-skill"), { recursive: true }); writeFileSync(join(root, ".config/herdr-skill/handoff.json"), text); };
+  const attempt = (fields: object) => {
+    mkdirSync(join(root, "herdr/handoff-attempts"), { recursive: true });
+    writeFileSync(join(root, "herdr/handoff-attempts/a1"), JSON.stringify({ old: { pane: "tN" }, ...fields }));
+  };
+  return { root, transcript, pane, record, goal, rows, claude, prompt, agy, limit, attempt };
 }
 
 /** A Stop hook block of the kit in a Claude Code transcript, as Claude Code writes it. */
@@ -175,4 +187,145 @@ test("an own /goal of the session replaces the carried goal, and only a typed li
   s.rows([typed("/carried-goal resume", "2030-01-01T00:02:00Z")]);
   assert.equal(s.agy().decision, "continue");
   assert.equal(s.goal().state, "active");
+});
+
+/** The last model reply of a transcript, with a context of `tokens`: a row of Claude Code and a row of agy. */
+const reply = (tokens: number, fields: object = {}) => ({ type: "assistant", message: { role: "assistant", content: [],
+  usage: { input_tokens: 2, cache_read_input_tokens: tokens - 1002, cache_creation_input_tokens: 1000, output_tokens: 900 } }, ...fields });
+const planner = (tokens: number) => ({ type: "PLANNER_RESPONSE", status: "DONE", content: "", input_tokens: 1000, cache_read_tokens: tokens - 1000 });
+const LIMIT_FILE = JSON.stringify({ coordinator_tokens: 300_000 });
+
+test("the context limit orders the handoff of a coordinator only, once in 10,000 tokens, before the hold of a goal", t => {
+  const s = scratch(t);
+  // An order holds the turn and writes a new count of tokens; the hold of a goal writes none.
+  const counts = () => { const dir = join(s.root, "herdr/handoff-limit"); return existsSync(dir) ? readdirSync(dir).map(name => readFileSync(join(dir, name), "utf8")).join() : ""; };
+  const ordered = (run: () => { decision?: string; reason?: string }) => {
+    const before = counts(), out = run();
+    return ["block", "continue"].includes(out.decision ?? "") && !!out.reason && counts() !== before;
+  };
+  s.rows([reply(310_000)]);
+  assert.deepEqual(s.claude(), {}); // no local file
+  s.limit(LIMIT_FILE);
+  s.pane("tW", { "skill.role": "worker" });
+  s.pane("tR", { "skill.role": "reviewer" });
+  s.pane("tA", { "skill.role": "coordinator", "skill.handoff": "attempt" });
+  for (const id of ["tW", "tR", "tA", "tGone"]) assert.deepEqual(s.claude({}, id), {});
+  assert.deepEqual(s.claude({ agent_id: "a" }), {});
+  assert.deepEqual(s.claude({ background_tasks: [{ status: "running", command: "python3 /x/handoff.py --file h.md" }] }), {});
+  s.rows([{ ...reply(310_000), message: { ...reply(310_000).message, content: [{ type: "tool_use", id: "q1", name: "AskUserQuestion" }] } }]);
+  assert.deepEqual(s.claude(), {}); // an open dialog
+  s.rows([reply(299_999), reply(900_000, { isSidechain: true })]);
+  assert.deepEqual(s.claude(), {});
+  s.record();
+  s.rows([reply(310_000)]);
+  assert.ok(ordered(() => s.claude()));
+  assert.equal(s.goal().holds, 0);
+  assert.ok(!ordered(() => s.claude())); // the goal holds this turn end, the order does not come again
+  assert.equal(s.goal().holds, 1);
+  s.rows([reply(319_999)]);
+  assert.ok(!ordered(() => s.claude()));
+  s.rows([reply(320_000)]);
+  assert.ok(ordered(() => s.claude()));
+  s.rows([reply(365_000), { type: "system", subtype: "compact_boundary" }]);
+  assert.ok(!ordered(() => s.claude()));
+  // The goal is met at the turn end that also passes the limit: it does not go over to the successor.
+  s.rows([feedback("ship the release"), reply(340_000)]);
+  assert.ok(ordered(() => s.claude({ last_assistant_message: "GOAL-MET: the release is out." })));
+  assert.equal(s.goal().state, "met");
+  if (!AGY) return;
+  s.rows([planner(299_999)]);
+  assert.deepEqual(s.agy(), { decision: "stop" });
+  s.rows([planner(310_000)]);
+  assert.deepEqual(s.agy({}, "tW"), { decision: "stop" });
+  assert.deepEqual(s.agy({ rootConversationId: "c0" }), { decision: "stop" });
+  assert.deepEqual(s.agy({}, undefined, true), { decision: "stop" });
+  assert.ok(ordered(() => s.agy()));
+  assert.deepEqual(s.agy(), { decision: "stop" });
+});
+
+test("the handoff row has the limit and the count of the order, and a task pane or a broken file gives no row", t => {
+  const s = scratch(t);
+  /** One run of a script for the row: no error text, and its output. */
+  const show = (script: string, args: string[], input: object, terminal: string) => {
+    const out = spawnSync(process.execPath, ["--no-warnings", script, ...args], { input: JSON.stringify(input), encoding: "utf8", timeout: 20_000,
+      env: { PATH: `${join(s.root, "bin")}:${process.env.PATH}`, HOME: s.root, XDG_STATE_HOME: join(s.root, "state"), NO_COLOR: "1",
+        HERDR_SKILL_STATE_DIR: join(s.root, "herdr"), HC_TERMINAL_ID: terminal, PI_FOOTER_NO_REFRESH: "1", PI_FOOTER_WIDTH: "100" } });
+    assert.equal(out.status, 0);
+    assert.equal(out.stderr, "");
+    return out.stdout;
+  };
+  const claude = (terminal = "tN", transcript = s.transcript) => {
+    const { limit, tokens } = JSON.parse(show(CLAUDE_ROW, [transcript], {}, terminal));
+    return limit === undefined ? undefined : handoffRow(limit, tokens).text;
+  };
+  const agy = (terminal = "tN") =>
+    show(AGY_LINE, [], { session_id: "c1", transcript_path: s.transcript, workspace: { current_dir: s.root } }, terminal)
+      .split("\n").map(line => line.trim()).find(line => line.startsWith("handoff"));
+  /** Adds rows. The last line has no line feed yet: the row and the order both read it. */
+  const add = (...list: object[]) => appendFileSync(s.transcript, list.map(row => `\n${JSON.stringify(row)}`).join(""));
+  // The same transcript gives the row and the order. A new state folder forgets the last order.
+  const harnesses = [{ row: claude, order: () => s.claude().decision === "block", rows: (tokens: number) => [reply(tokens), reply(900_000, { isSidechain: true })] },
+    ...(AGY ? [{ row: agy, order: () => s.agy().decision === "continue", rows: (tokens: number) => [planner(tokens), { ...planner(900_000), status: "RUNNING" }] }] : [])];
+  s.pane("tW", { "skill.role": "worker" });
+  s.pane("tA", { "skill.role": "coordinator", "skill.handoff": "attempt" });
+  for (const { row, order, rows } of harnesses) {
+    rmSync(join(s.root, "herdr"), { recursive: true });
+    mkdirSync(join(s.root, "herdr"));
+    rmSync(join(s.root, ".config"), { recursive: true, force: true });
+    add(...rows(310_000));
+    assert.equal(row(), undefined); // no local file
+    for (const text of ["{", '{"coordinator_tokens":"300000"}']) {
+      s.limit(text);
+      assert.equal(row(), undefined, text);
+    }
+    s.limit(LIMIT_FILE);
+    for (const id of ["tW", "tA", "tGone"]) assert.equal(row(id), undefined, id);
+    add(...rows(299_999));
+    const below = row() ?? "";
+    assert.match(below, /299k.*300k/);
+    assert.doesNotMatch(below, /due/);
+    assert.equal(order(), false);
+    add(...rows(300_000).reverse()); // here the counted row is the one with no line feed
+    assert.match(row() ?? "", /due/);
+    assert.equal(order(), true);
+  }
+  assert.match(claude("tN", join(s.root, "none")) ?? "", /300k/); // a new session has no transcript yet
+  // An hc that answers and then hangs, also after SIGTERM, is killed: its output is no answer.
+  writeFileSync(join(s.root, "bin/hc"), `#!/bin/sh\ntrap '' TERM\ncat "${join(s.root, "hc")}/$2.json"\nexec sleep 15\n`);
+  assert.equal(claude(), undefined);
+  assert.match(handoffRow(315_999, 315_001).text, /315001.*315999/); // below the limit, so not both as 315k
+});
+
+test("a started handoff gets no second order, and a broken file lets the turn end", t => {
+  const s = scratch(t);
+  s.limit(LIMIT_FILE);
+  s.rows([reply(310_000)]);
+  for (const fields of [{ phase: "candidate" }, { phase: "done", outcome: "delivered" }, { phase: "done", outcome: "unknown" }]) {
+    s.attempt(fields);
+    assert.deepEqual(s.claude(), {}, JSON.stringify(fields));
+  }
+  s.attempt({ phase: "done", outcome: "failed" }); // the old coordinator still owns the work
+  for (const text of ["{", "[]", "null", '{"coordinator_tokens":"300000"}', '{"coordinator_tokens":-1}']) {
+    s.limit(text);
+    assert.deepEqual(s.claude(), {}, text);
+  }
+  const file = join(s.root, ".config/herdr-skill/handoff.json");
+  rmSync(file);
+  execFileSync("mkfifo", [file]); // a read of it would wait for ever
+  assert.deepEqual(s.claude(), {});
+  rmSync(file);
+  s.limit(LIMIT_FILE);
+  writeFileSync(s.transcript, '{"usage" broken\n\0\n');
+  assert.deepEqual(s.claude(), {});
+  assert.deepEqual(s.claude({ transcript_path: join(s.root, "none") }), {});
+  s.record(); // a fault of the check leaves the turn end to the goal
+  assert.equal(s.goal().holds, 0);
+  assert.equal(s.claude().decision, "block");
+  assert.equal(s.goal().holds, 1);
+  s.record({ state: "cleared" });
+  s.rows([reply(310_000)]);
+  writeFileSync(join(s.root, "herdr/handoff-limit"), ""); // the count cannot be written: no order, so no loop
+  assert.deepEqual(s.claude(), {});
+  rmSync(join(s.root, "herdr/handoff-limit"));
+  assert.equal(s.claude().decision, "block");
 });

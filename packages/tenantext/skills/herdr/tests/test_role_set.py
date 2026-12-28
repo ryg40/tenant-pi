@@ -167,6 +167,8 @@ if sub == "get":
         if patch is not None: rec.update(patch)
         with open(sp, "w", encoding="utf-8") as f: json.dump(state, f)
     reply(snap)
+if sub == "read":
+    reply({{"text": (state.get("screens", {{}}).get(pos[0]) or {{}}).get("text", ""), "complete": True}})
 if sub == "send":
     time.sleep(state.get("send_delay", 0))
     if pos[0] in state.get("send_errors", {{}}):
@@ -174,7 +176,11 @@ if sub == "send":
         reply({{"error": {{"kind": err[0]}}}}, err[1])
     if "--if" in fl and (rec.get("status") or {{}}).get("state") != fl["--if"][-1]:
         reply({{"error": {{"kind": "status_mismatch"}}}}, 10)
-    reply({{"started": True, "terminal": pos[0]}})
+    if "panel_after" in state:
+        state.setdefault("screens", {{}})[pos[0]] = {{"text": state["panel_after"]}}
+        with open(sp, "w", encoding="utf-8") as f: json.dump(state, f)
+    started = None if pos[0] in state.get("null_started", []) else pos[0] not in state.get("no_turn", [])
+    reply({{"started": started, "terminal": pos[0]}})
 if sub == "label":
     if rec is None: reply({{"error": {{"kind": "not_found"}}}}, 3)
     if pos[0] in state.get("label_errors", []): reply({{"error": {{"kind": "failed"}}}}, 1)
@@ -1022,7 +1028,113 @@ class RoleSetTests(unittest.TestCase):
             "worker": {"harness": "claude", "model": "claude-opus-5-6", "thinking": "medium"},
             "reviewer": {"harness": "pi", "model": role_set.CODEX_MODELS["codex/astra"], "thinking": "low"}})
         again = self.run_helper(payload)
-        self.assertEqual((again.returncode, self.assert_real_stdout(again.stdout)[0], self.sends()), (0, [], []), again.stdout + again.stderr)
+        skipped = {"version": 1, "action": "role_models", "terminal": "t33", "ok": True, "skipped": "already_sent"}
+        self.assertEqual((again.returncode, self.assert_real_stdout(again.stdout)[0], self.sends()),
+                         (0, [dict(skipped, outcome="ok")], []), again.stdout + again.stderr)
+
+    @full_edition
+    def test_a_notice_with_an_uncertain_delivery_is_unknown_and_never_goes_out_twice(self):
+        self.write_claude_transcript(5101, "sess-5101", 50000, 0, 0)
+        self.notice_coordinator("idle")
+        with open(self.state_path, encoding="utf-8") as f: idle = json.load(f)
+        payload = {"version": 1, "space": "sp-demo", "roles": self.NOTICE_ROLES}
+        record = os.path.join(self.state_dir, "role-set", "notice-last.json")
+        panel = "Do you want to go on?\n\nenter to confirm · esc to cancel"
+        for case, direct, change, outcome in (
+                ("a timeout in the background", False, {"send_errors": {"t33": ["timeout", 1]}}, "unknown"),
+                ("a timeout of the direct send", True, {"send_errors": {"t33": ["timeout", 1]}}, "unknown"),
+                ("a lost connection", False, {"send_errors": {"t33": ["unavailable", 5]}}, "unknown"),
+                ("a reply with started null", False, {"null_started": ["t33"]}, "unknown"),
+                ("a reply with started null and a panel afterwards", False, {"null_started": ["t33"], "panel_after": panel},
+                 "unknown"),
+                ("a kind with another exit code", False, {"send_errors": {"t33": ["blocked", 5]}}, "unknown"),
+                ("a refusal that typed nothing", False, {"send_errors": {"t33": ["draft_held", 12]}}, "error")):
+            with self.subTest(case=case):
+                with contextlib.suppress(FileNotFoundError): os.unlink(record)
+                with open(self.state_path, "w", encoding="utf-8") as f: json.dump(dict(idle, run_fails=direct, **change), f)
+                first = self.run_helper(payload)
+                actions, _ = self.assert_real_stdout(first.stdout)
+                if direct:
+                    self.assertEqual(actions, [])
+                    self.assertIn("role models notice unknown: ", first.stderr)
+                else:
+                    self.assertEqual(self.wait_result(actions[0]["result"])["outcome"], outcome)
+                self.assertEqual(len(self.sends()), 1)
+                with open(record, encoding="utf-8") as f: entry = json.load(f).get("t33")
+                if outcome == "error":  # certainly nothing was typed: the next Start sends again
+                    self.assertIsNone(entry)
+                    again = self.run_helper(payload)
+                    self.assertEqual(self.wait_result(self.assert_real_stdout(again.stdout)[0][0]["result"])["outcome"], outcome)
+                    self.assertEqual(len(self.sends()), 1)
+                    continue
+                self.assertEqual(entry["outcome"], outcome)
+                again = self.run_helper(payload)
+                self.assertEqual([(a.get("skipped"), a.get("outcome")) for a in self.assert_real_stdout(again.stdout)[0]],
+                                 [("already_sent", outcome)], again.stdout + again.stderr)
+                self.assertEqual(self.sends(), [])
+
+    @full_edition
+    def test_two_starts_at_once_send_one_notice(self):
+        self.write_claude_transcript(5101, "sess-5101", 50000, 0, 0)
+        self.notice_coordinator("idle")
+        payload = {"version": 1, "space": "sp-demo", "roles": self.NOTICE_ROLES}
+        plan_notice, other = role_set.plan_notice, []
+
+        def plan_then_other_start(plan, roles):
+            notice = plan_notice(plan, roles)
+            run = self.run_helper(payload)  # the other Start reserves and sends between the plan and the reservation
+            self.wait_result(self.assert_real_stdout(run.stdout)[0][0]["result"])
+            other.extend(self.sends())
+            return notice
+        code, out, err = self.run_inprocess(payload, mock.patch.object(role_set, "plan_notice", plan_then_other_start))
+        self.assertEqual((code, [(a.get("skipped"), a.get("outcome")) for a in self.assert_real_stdout(out)[0]]),
+                         (0, [("already_sent", "ok")]), out + err)
+        self.assertEqual((len(other), self.sends()), (1, other))
+
+    @full_edition
+    def test_a_child_that_cannot_delete_its_job_sends_nothing(self):
+        self.write_claude_transcript(5101, "sess-5101", 50000, 0, 0)
+        self.notice_coordinator("idle")
+        payload = {"version": 1, "space": "sp-demo", "roles": self.NOTICE_ROLES}
+        real_hc, unlink = role_set.hc, os.unlink
+
+        def denied(path, *args, **kwargs):
+            if "notice-job-" in str(path): raise PermissionError(path)
+            return unlink(path, *args, **kwargs)
+        for case, lost in (("the parent got the reply", False), ("the reply got lost and the parent can delete the job", True)):
+            with self.subTest(case=case):
+                def hc(*args, **kwargs):
+                    if args[0] != "run": return real_hc(*args, **kwargs)
+                    with mock.patch.object(role_set.os, "unlink", denied), self.assertRaises(SystemExit):
+                        role_set.send_handoff_child(args[-1])
+                    return (124, None, "timeout") if lost else (0, {"address": "t99"}, "")
+                code, out, err = self.run_inprocess(payload, mock.patch.object(role_set, "hc", hc))
+                actions = self.assert_real_stdout(out)[0]
+                self.assertEqual((code, self.wait_result(actions[0]["result"])["outcome"], self.sends()),
+                                 (0, "not_delivered", []), out + err)
+                self.assertTrue(json.loads(self.run_helper(payload, dry_run=True).stdout)["role_models"])
+
+    @full_edition
+    def test_a_role_models_notice_goes_out_one_time_after_a_slow_start_and_never_into_an_open_panel(self):
+        self.write_claude_transcript(5101, "sess-5101", 50000, 0, 0)
+        self.notice_coordinator("idle")
+        with open(self.state_path, encoding="utf-8") as f: state = json.load(f)
+        rule = "\u2500" * 40
+        panel = f"history\n{rule}\n  1. Yes\n\n  enter to confirm \u00b7 esc to cancel\n{rule}\n\u276f \n{rule}\n  footer"
+        payload = {"version": 1, "space": "sp-demo", "roles": self.NOTICE_ROLES}
+
+        def start(**change):  # run_helper starts a new log
+            with open(self.state_path, "w", encoding="utf-8") as f: json.dump(dict(state, no_turn=["t33"], **change), f)
+            run = self.run_helper(payload)
+            actions, last = self.assert_real_stdout(run.stdout)
+            self.assertEqual(run.returncode == 0, last["ok"])
+            return last["ok"], [a.get("skipped") or self.wait_result(a["result"])["outcome"] for a in actions], len(self.sends())
+
+        for _start in ("first", "next"):
+            self.assertEqual(start(screens={"t33": {"text": panel}}), (False, [], 0))
+            self.assertFalse(os.path.exists(os.path.join(self.state_dir, "role-set", "notice-last.json")))
+        self.assertEqual(start(), (True, ["unknown"], 1))
+        self.assertEqual(start(), (True, ["already_sent"], 0))
 
     @full_edition
     def test_role_models_notice_waits_for_the_end_of_a_turn(self):
@@ -1693,6 +1805,13 @@ class RoleSetTests(unittest.TestCase):
         }), out + err)
         self.assert_no_mutation()
 
+    def test_a_verified_agy_process_of_another_name_gives_its_transcript(self):
+        proc_root, agy_home = os.path.join(self.root, "proc"), os.path.join(self.root, "agy-state-alias")
+        path = self.write_agy_transcript(agy_home, "conv-alias", [])
+        self.write_proc_entry(proc_root, agy_home, 7300, "antigravity-cli", lock_ids=("conv-alias",))
+        with mock.patch.multiple(role_set, PROC_ROOT=proc_root, AGY_HOME=agy_home):
+            self.assertEqual(role_set.agy_transcript({"pid": 7300}, verified=True), path)
+
     def test_agy_coordinator_without_unique_presence_lock_returns_null(self):
         proc_root = os.path.join(self.root, "proc")
         agy_home = os.path.join(self.root, "agy-state-nolock")
@@ -2359,8 +2478,9 @@ class RoleSetTests(unittest.TestCase):
 
     def second_start(self, first, paste):
         """The role models notice that a second Start of `first` plans, after a first Start of `first` (its notice
-        sent and recorded) and a paste into the coordinator: the Copy text of the payload roles `paste`, or a text
-        `paste` with the inputs as the owner wrote them (`worker: --harness pi --model ...`); None: no notice."""
+        recorded with no outcome) and a paste into the coordinator: the Copy text of the payload roles `paste`, or a text
+        `paste` with the inputs as the owner wrote them (`worker: --harness pi --model ...`). {"already_sent": outcome}: the
+        second Start sends nothing."""
         pid, start = os.getpid(), 1_900_000_000
         transcript = os.path.join(self.root, "coordinator.jsonl")
         plan = {"coordinator": {"address": "t33"}, "do_handoff": False, "coord_transcript": transcript,
@@ -2415,7 +2535,8 @@ class RoleSetTests(unittest.TestCase):
     def test_a_start_that_repeats_the_newest_choice_sends_nothing(self):
         for case, choice in (("a fixed account", self.FIXED), ("a table name", self.FOLLOWS)):
             with self.subTest(case=case):
-                self.assertIsNone(self.second_start(choice, choice))
+                # The record of second_start has no outcome, as an entry of an earlier version.
+                self.assertEqual(self.second_start(choice, choice).get("already_sent"), "unknown")
 
     @full_edition
     def test_a_planned_handoff_keeps_a_fixed_account_fixed_and_a_table_name_following(self):

@@ -33,6 +33,10 @@ export interface AnthropicAccountSnapshot {
 	windows: AnthropicWindow[];
 	checkedAt: number;
 	staleAfter: number;
+	/** The saved login of a slot that is not live is past its expiry. The windows are the last good reading, or none. */
+	expired?: boolean;
+	/** `true`: `windows`, `checkedAt` and `staleAfter` come from a saved shared reading, not this meter's own poll. */
+	saved?: boolean;
 }
 export interface AnthropicProbe { credential?: AnthropicCredential; result?: AnthropicUsageResult; tried: { source: AnthropicSourceId; detail: string; error?: string }[] }
 export type Fetcher = (credential: AnthropicCredential, signal: AbortSignal) => Promise<AnthropicUsageResult>;
@@ -59,18 +63,29 @@ async function probeCredentials(credentials: AnthropicCredential[], signal: Abor
 export interface AnthropicStatusOptions {
 	settings: () => AnthropicUsageSettings;
 	detect: () => DetectOptions;
+	/** Only a saved file login can check expiry between polls without a Keychain prompt. */
+	checkFileExpiry?: () => boolean;
 	emit: (event: string, value: unknown) => void;
 	fetcher?: Fetcher;
 	clock?: () => number;
 	/** The reading that every client of the Claude Code login shares (shared.ts). Absent: this meter asks on its own. */
 	shared?: SharedStore;
 }
+/** Markdown table of usage windows for `/anthropic-usage` reports. Empty when there are no windows. */
+export function anthropicWindowTable(windows: readonly AnthropicWindow[]): string[] {
+	if (!windows.length) return [];
+	return ["", "| Window | Used | Remaining | Reset |", "| --- | ---: | ---: | --- |",
+		...windows.map(w => `| ${w.label} | ${(100 - w.remainingPercent).toFixed(0)}% | ${w.remainingPercent.toFixed(0)}% | ${w.resetsAt ?? "not reported"} |`)];
+}
+
 export function createAnthropicStatus(options: AnthropicStatusOptions) {
 	const clock = options.clock ?? Date.now;
 	let snapshot: AnthropicStatusSnapshot = { checkedAt: 0, staleAfter: 300_000, state: "absent", windows: [] };
 	let probe: AnthropicProbe | undefined;
 	// The last successful reading. A failed request in `auto` shows it until a window resets or the reading is a day old.
 	let lastGood: AnthropicStatusSnapshot | undefined;
+	// The time of the last poll attempt (or adopted shared reading), for the poll schedule only; `snapshot.checkedAt` stays the reading time.
+	let attemptedAt = 0;
 	let pending: Promise<AnthropicStatusSnapshot> | undefined;
 	let controller: AbortController | undefined;
 	let stopped = false, retryAt = 0;
@@ -80,25 +95,24 @@ export function createAnthropicStatus(options: AnthropicStatusOptions) {
 	const refresh = (force = false, minimumMs?: number): Promise<AnthropicStatusSnapshot> => {
 		const settings = options.settings();
 		if (stopped || settings.mode === "off") {
-			probe = undefined; lastGood = undefined;
+			probe = undefined; lastGood = undefined; attemptedAt = 0;
 			snapshot = { checkedAt: clock(), staleAfter: 300_000, state: "absent", windows: [], error: "Meter off" };
 			publish(); return Promise.resolve(snapshot);
 		}
 		if (pending) return pending;
 		const now = clock(), pollMs = settings.pollSeconds * 1000;
-		// A render or an early turn must not prompt for Keychain access.
-		if (!force && (now < retryAt || (snapshot.checkedAt && now - snapshot.checkedAt < (minimumMs ?? pollMs)))) {
-			publish(); return Promise.resolve(snapshot);
-		}
-		let credentials: AnthropicCredential[];
-		try { credentials = detectAnthropicCredentials({ ...options.detect(), sources: settings.sources, now }); }
-		catch (error) {
+		const early = !force && (now < retryAt || (attemptedAt && now - attemptedAt < (minimumMs ?? pollMs)));
+		let credentials: AnthropicCredential[] = [];
+		try {
+			if (!early || options.checkFileExpiry?.()) credentials = detectAnthropicCredentials({ ...options.detect(), sources: settings.sources, now });
+		} catch (error) {
 			if (!(error instanceof AccountError)) throw error;
 			probe = undefined; fromShared = waiting = false;
 			retryAt = clock() + pollMs;
 			snapshot = { checkedAt: clock(), staleAfter: pollMs * 2, state: "error", windows: [], error: error.message };
 			publish(); return Promise.resolve(snapshot);
 		}
+		if (early) { publish(); return Promise.resolve(snapshot); }
 		const login = credentials[0];
 		const shared = login?.source === "claude-code" ? options.shared : undefined;
 		if (shared && login) {
@@ -106,11 +120,11 @@ export function createAnthropicStatus(options: AnthropicStatusOptions) {
 			// A newer reading of another client counts as a check at its own time, so this meter asks only when that reading is old.
 			if (reading.at !== undefined && reading.at <= now && now - reading.at < pollMs && reading.at > (lastGood?.checkedAt ?? 0) && reading.windows.length) {
 				snapshot = { checkedAt: reading.at, staleAfter: pollMs * 2, state: "ok", source: "claude-code", ...(login.plan ? { plan: login.plan } : {}), windows: reading.windows };
-				lastGood = snapshot; probe = undefined; fromShared = true; waiting = false;
+				lastGood = snapshot; attemptedAt = reading.at; probe = undefined; fromShared = true; waiting = false;
 			}
 		}
-		const age = now - snapshot.checkedAt;
-		if (!force && snapshot.checkedAt && age < (minimumMs ?? pollMs)) { publish(); return Promise.resolve(snapshot); }
+		const age = now - attemptedAt;
+		if (!force && attemptedAt && age < (minimumMs ?? pollMs)) { publish(); return Promise.resolve(snapshot); }
 		// Only one client asks in five minutes. The others take its reading on a later refresh.
 		if (shared && !shared.claim(now)) {
 			waiting = true;
@@ -127,20 +141,25 @@ export function createAnthropicStatus(options: AnthropicStatusOptions) {
 				const staleAfter = settings.pollSeconds * 2000;
 				fromShared = false;
 				if (probe.result?.success && probe.credential) {
-					snapshot = { checkedAt: clock(), staleAfter, state: "ok", source: probe.credential.source,
+					const at = clock();
+					attemptedAt = at;
+					snapshot = { checkedAt: at, staleAfter, state: "ok", source: probe.credential.source,
 						...(probe.credential.plan ? { plan: probe.credential.plan } : {}), windows: probe.result.usage.windows };
 					lastGood = snapshot;
 					if (shared && probe.credential.source === "claude-code") shared.write(snapshot.checkedAt, snapshot.windows);
 				} else if (!probe.tried.length) {
 					// No active credential: the login is absent or expired. An earlier reading does not stand in for it.
 					lastGood = undefined;
-					snapshot = { checkedAt: clock(), staleAfter, state: settings.mode === "on" ? "error" : "absent", windows: [], error: "No active Anthropic credential found" };
+					const at = clock();
+					attemptedAt = at;
+					snapshot = { checkedAt: at, staleAfter, state: settings.mode === "on" ? "error" : "absent", windows: [], error: "No active Anthropic credential found" };
 				} else {
 					const error = probe.result && !probe.result.success ? probe.result.error : "Request failed";
 					const now = clock();
+					attemptedAt = now;
 					const reset = lastGood?.windows.some(w => w.resetsAt !== undefined && Date.parse(w.resetsAt) <= now);
 					// `auto`: one failed request does not hide the row. `on` asks for an error chip.
-					if (settings.mode !== "on" && lastGood && !reset && now - lastGood.checkedAt < CACHED_READING_MS) snapshot = { ...lastGood, checkedAt: now, staleAfter, state: "unknown", error };
+					if (settings.mode !== "on" && lastGood && !reset && now - lastGood.checkedAt < CACHED_READING_MS) snapshot = { ...lastGood, staleAfter, state: "unknown", error };
 					else snapshot = { checkedAt: now, staleAfter, state: settings.mode === "on" ? "error" : "absent", windows: [], error };
 				}
 				publish();
@@ -162,10 +181,7 @@ export function createAnthropicStatus(options: AnthropicStatusOptions) {
 			if (fromShared) lines.push(`- Reading: shared with the other clients of the Claude Code login, taken ${new Date(snapshot.checkedAt).toISOString()}.`);
 			if (waiting) lines.push("- Waiting: another client asked less than 5 minutes ago. This meter takes its reading.");
 			for (const t of probe?.tried ?? []) lines.push(`- Tried ${SOURCE_LABELS[t.source]} (${t.detail}): ${t.error ?? "accepted"}.`);
-			if (snapshot.windows.length) {
-				lines.push("", "| Window | Used | Remaining | Reset |", "| --- | ---: | ---: | --- |");
-				for (const w of snapshot.windows) lines.push(`| ${w.label} | ${(100 - w.remainingPercent).toFixed(0)}% | ${w.remainingPercent.toFixed(0)}% | ${w.resetsAt ?? "not reported"} |`);
-			}
+			lines.push(...anthropicWindowTable(snapshot.windows));
 			return lines.join("\n");
 		},
 	};

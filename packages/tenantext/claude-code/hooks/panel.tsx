@@ -1,8 +1,10 @@
 // The panel of the kit above the prompt of Claude Code: the row of a carried goal of a coordinator, the watch row while
-// a wait of the herdr skill runs, then the effort switch. See the README of packages/tenantext, section "Claude Code panel".
+// a wait of the herdr skill runs, then the effort switch. A coordinator with a context limit has the handoff row after the
+// goal row. See the README of packages/tenantext, section "Claude Code panel".
 import type { EngineInterface, Register } from 'claude-code'
 
 import { carriedRow } from './goal-row'
+import { type HandoffRow, handoffRow } from './handoff-row'
 import { registerReplyColors } from './reply-colors'
 import { watchFolder, watchRow } from './watch-row'
 
@@ -15,6 +17,10 @@ const EFFORT_ACTION = 'app:toggleDiffPreSession'
 
 // The watch row is read again at this period while the session runs in a Herdr pane.
 const WATCH_POLL_MS = 10_000
+
+// The numbers of the handoff row come from a process. It runs when the transcript changed since the last run, else after
+// this time: the role of a new coordinator can change while nothing is written. Other panes use this time only.
+const HANDOFF_IDLE_MS = 60_000
 
 const isLevel = (value: unknown): value is Level =>
   typeof value === 'string' && (LEVELS as readonly string[]).includes(value)
@@ -79,6 +85,33 @@ async function readGoal($: EngineInterface): Promise<string | undefined> {
   })
 }
 
+// A reader of the handoff row for one session. It gives the row, undefined for no row, or 'same' when no new read is due.
+function handoffReader($: EngineInterface): () => Promise<HandoffRow | undefined | 'same'> {
+  let seen = ''
+  let at = Number.NEGATIVE_INFINITY
+  let wasRow = false
+
+  return async () => {
+    const config = (await $.env.get('XDG_CONFIG_HOME')) || `${await $.env.get('HOME')}/.config`
+    // The task panes of most computers stop here: no limit file, no process.
+    if (!(await $.env.get('HC_TERMINAL_ID')) || !(await $.fs.exists(`${config}/herdr-skill/handoff.json`))) return undefined
+    const { transcriptPath, agentType } = await $.session.info()
+    if (agentType !== undefined && agentType !== 'coordinator') return undefined // As in goal-carry.mjs: no order for it.
+    const stat = await $.fs.stat(transcriptPath).catch(() => undefined)
+    const now = await $.clock.now()
+    const state = `${transcriptPath} ${stat?.size} ${stat?.mtimeMs}`
+    if (now - at < HANDOFF_IDLE_MS && !(wasRow && state !== seen)) return 'same'
+    seen = state
+    at = now
+    wasRow = false
+    const { stdout } = await $.process.run(['node', `${$.plugin.root}/scripts/handoff-row.mjs`, transcriptPath], { timeoutMs: 5000 })
+    const { limit, tokens } = JSON.parse(stdout) as { limit?: number; tokens?: number }
+    wasRow = limit !== undefined
+
+    return limit === undefined ? undefined : handoffRow(limit, tokens)
+  }
+}
+
 // A plugin names one hooks module, so the panel module also adds the hooks of the reply colors.
 export const register: Register = (on, options) => {
   // A failure of the reply colors must not stop the setup of the panel.
@@ -90,6 +123,8 @@ export const register: Register = (on, options) => {
   let level: Level | null = null
   let watch: string | undefined
   let goal: string | undefined
+  let handoff: HandoffRow | undefined
+  let refreshHandoff: (() => Promise<void>) | undefined
   let polling: { cancel: () => void } | undefined
 
   on('session.start', async ($, e, next) => {
@@ -97,6 +132,8 @@ export const register: Register = (on, options) => {
     level = await readSaved($)
     polling?.cancel()
     polling = undefined
+    handoff = undefined
+    refreshHandoff = undefined
     const folder = await readFolder($)
     if (folder !== undefined) {
       const hasProc = await $.fs.exists('/proc/self').catch(() => false)
@@ -129,10 +166,40 @@ export const register: Register = (on, options) => {
           busy = false
         }
       }
+      const readHandoff = handoffReader($)
+      let reading = false
+      const follow = async () => {
+        if (reading) return
+        reading = true
+        let row: HandoffRow | undefined | 'same'
+        try {
+          row = await readHandoff()
+        } catch {
+          row = undefined // A failed read clears the row.
+        } finally {
+          reading = false
+        }
+        // A read of an earlier session, which ended meanwhile, draws nothing.
+        if (row === 'same' || (row?.text === handoff?.text && row?.tone === handoff?.tone) || refreshHandoff !== follow) return
+        handoff = row
+        $.ui.invalidate('ui.render')
+      }
+      refreshHandoff = follow
       await refresh()
-      polling = $.clock.every(WATCH_POLL_MS, refresh)
+      void follow() // The start of the session does not wait for its process.
+      polling = $.clock.every(WATCH_POLL_MS, async () => {
+        await Promise.all([refresh(), follow()])
+      })
     }
     $.ui.invalidate('ui.render')
+
+    return result
+  })
+
+  // The order to hand off comes at a turn end, so the row is read again there.
+  on('turn.complete', async ($, e, next) => {
+    const result = await next(e)
+    void refreshHandoff?.()
 
     return result
   })
@@ -165,6 +232,9 @@ export const register: Register = (on, options) => {
     return (
       <Box flexDirection="column">
         {goal === undefined ? null : <Text color="suggestion" wrap="truncate">{goal}</Text>}
+        {handoff === undefined ? null : handoff.tone === 'warning'
+          ? <Text color="warning" wrap="truncate">{handoff.text}</Text>
+          : <Text dimColor wrap="truncate">{handoff.text}</Text>}
         {watch === undefined ? null : <Text color="suggestion" wrap="truncate">{watch}</Text>}
         <Button key="effort" plain action={EFFORT_ACTION} label={`effort: ${level ?? '?'} (alt+e)`} onPress={cycle} />
       </Box>

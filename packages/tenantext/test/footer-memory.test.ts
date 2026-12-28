@@ -1,10 +1,14 @@
 import assert from "node:assert/strict";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { test } from "node:test";
 import { stripVTControlCharacters } from "node:util";
 import { visibleWidth } from "@earendil-works/pi-tui";
 import { MemoryTracker, vikingCounters, wikiModel, wikiStatus } from "../extensions/ops-footer/memory.ts";
 import { okknowState } from "../extensions/ops-footer/okknow.ts";
 import { servrCommand, servrStatus } from "../extensions/ops-footer/servr.ts";
+import { EXTRACTION_STALE_MS, extractionAlarm } from "../extensions/ops-footer/extraction.ts";
 import { memoryGroups } from "../extensions/ops-footer/view.ts";
 import { ansiPaint, plainPaint } from "../extensions/ops-footer/paint.ts";
 import { dashboardSections, detailedReport } from "../extensions/ops-footer/render.ts";
@@ -195,4 +199,49 @@ test("servr row: the footer width does not count the hyperlink sequences", () =>
     assert.deepEqual(withLink.map(row => row.replace(osc8, "")), without, `width ${width}`);
     for (const row of withLink) assert.ok(visibleWidth(row) <= width, `row fits ${width}`);
   }
+});
+
+test("the sign of the extraction check: none for a good or absent state, failing or waiting for an alarm, no-check for a broken, failed or old one", t => {
+  const dir = mkdtempSync(join(tmpdir(), "extraction-sign-")), file = join(dir, "state.json");
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const sign = (state: unknown) => { writeFileSync(file, typeof state === "string" ? state : JSON.stringify(state)); return extractionAlarm(NOW, file); };
+  const state = { version: 1, checkedAt: new Date(NOW - 60_000).toISOString(), done: 90, failed: 10, rate: 0.1, streak: 6, alarm: true };
+  assert.equal(extractionAlarm(NOW, file), undefined);
+  assert.equal(sign({ ...state, alarm: false }), undefined);
+  assert.deepEqual(sign(state), { kind: "failing", percent: 10, streak: 6 });
+  assert.deepEqual(sign({ ...state, failing: false, waiting: 12 }), { kind: "waiting", archives: 12, paused: false });
+  assert.deepEqual(sign({ ...state, failing: false, waiting: 0, paused: 1 }), { kind: "waiting", archives: 0, paused: true });
+  assert.deepEqual(sign({ ...state, failing: true, waiting: 12 }), { kind: "failing", percent: 10, streak: 6 });
+  assert.deepEqual(sign({ version: 1, checkedAt: state.checkedAt, error: "ENOENT" }), { kind: "no-check" });
+  assert.deepEqual(sign({ ...state, alarm: false, checkedAt: new Date(NOW - EXTRACTION_STALE_MS - 1).toISOString() }), { kind: "no-check" });
+  assert.deepEqual(sign("{"), { kind: "no-check" });
+  assert.deepEqual(extractionAlarm(NOW, dir), { kind: "no-check" });
+});
+
+test("the OpenViking row shows the extraction alarm before its activity; an unavailable server stays first", () => {
+  const data = healthy();
+  data.integrations = [{ source: "OV", state: "ok", summary: "ok", checkedAt: NOW, staleAfter: 60_000 }];
+  data.memory = { ov: { running: [], added: 3, extraction: { kind: "failing", percent: 10, streak: 6 } } };
+  const [row] = memoryGroups(data, NOW);
+  assert.deepEqual([row.kind, row.alert], ["error", true]);
+  assert.match(row.text, /extraction.*connected/);
+  for (const short of [row.compact, row.minimal]) assert.match(short, /extraction/);
+  for (const number of [/\b10\b/, /\b6\b/]) assert.match(row.text, number);
+  assert.match(row.compact, /\b10\b/);
+  // The words before the first fact, without the glyph. Each sign has its own words; the test does not say which.
+  const words = (text: string) => text.split(" · ")[0].replace(/[^a-z ]/gi, "");
+  const seen = new Set([words(row.text)]);
+  for (const extraction of [{ kind: "waiting", archives: 12, paused: false }, { kind: "waiting", archives: 12, paused: true }, { kind: "no-check" }] as const) {
+    data.memory.ov!.extraction = extraction;
+    const [sign] = memoryGroups(data, NOW);
+    assert.deepEqual([sign.kind, sign.alert], ["warning", true], extraction.kind);
+    assert.match(sign.text, /extraction.*connected/);
+    if (extraction.kind === "waiting") for (const text of [sign.text, sign.compact]) assert.match(text, /\b12\b/);
+    seen.add(words(sign.text));
+  }
+  assert.equal(seen.size, 4, "failing, waiting, paused and not checked have different words");
+  data.integrations[0].state = "error";
+  const [down] = memoryGroups(data, NOW);
+  assert.equal(down.kind, "error");
+  assert.doesNotMatch(down.text, /extraction/);
 });

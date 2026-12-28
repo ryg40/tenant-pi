@@ -6,55 +6,56 @@ This file is the project glossary that the `domain-modeling` skill reads.
 ## Language
 
 **Guided configuration kit**:
-Reviewed defaults, templates, checks, and setup instructions for preparing a fresh Pi setup.
-It does not own an installed environment's ongoing configuration changes.
+Reviewed defaults, templates, checks and setup instructions for a fresh Pi setup.
+The user, not the kit, owns the later changes of the configuration.
 _Avoid_: Managed installer, configuration manager
 
 **Profile directory**:
-The Pi agent directory of `PI_CODING_AGENT_DIR` that `install.sh` writes the templates into, only when each file is absent.
-After the install, the user owns its files.
+The folder of one Pi setup, which Pi finds through `PI_CODING_AGENT_DIR`.
+The kit supplies its first files; after the install, the user owns them.
 _Avoid_: Generated profile, candidate
 
 **Hybrid recall**:
-Keyword search combined with embedding similarity to find relevant wiki pages.
+A search for relevant wiki pages by keyword and by embedding similarity together.
 An embedding is a numeric representation of text meaning.
 
 **AgentCore Memory**:
-An AWS service that stores memory records and finds relevant records through semantic search.
+An AWS service that stores memory records and finds them by meaning.
 It is separate from the local memory stores.
 
 **Hands-on trial**:
-A clean-client trial in which a person performs the interactive checks that an agent cannot prove: a terminal workspace, a Pi session, a structured question, a model reply.
+A clean-client trial in which a person does the interactive checks that an agent cannot prove: a terminal workspace, a Pi session, a structured question, a model reply.
 _Avoid_: Manual test, smoke test
 
 **Trial account**:
-A temporary Linux user created for one trial and removed after it; it holds no credential beyond the scoped key of that trial.
+A temporary Linux user for one trial, removed after it. Its only credential is the scoped key of that trial.
 _Avoid_: Test user, service account
 
 **Pi-Bolt**:
-Retired: a compiled build of Pi that the kit no longer supports; every profile runs plain Pi, and `pi-bolt` stays only as an old agent name.
+Retired: a compiled build of Pi that the kit no longer supports. Every profile runs plain Pi, and `pi-bolt` stays only as an old agent name.
 
 **Refusal rules**:
 The location checks of `install.sh` that protect the live profile `~/.pi/agent` and the clone.
-The comment at the top of `install.sh` states them. See [install.sh](INSTALL.md#run-installsh).
-
+See [what the script writes](INSTALL.md#what-the-script-writes).
 
 **Computer-use module**:
-An optional Pi module for desktop control: `computer-use` on Linux or `computer-use-macos` on macOS.
-Each needs your consent to read the screen and send input.
+An optional Pi module for desktop control, which needs your consent to read the screen and send input: `computer-use` on Linux or `computer-use-macos` on macOS.
 See [computer use](docs/guides/modules.md#computer-use) and [computer use on macOS](docs/guides/modules.md#computer-use-on-macos).
 _Avoid_: Desktop module
 
 **Desktop tools**:
 The screen, input and browser tools of the computer-use modules in Pi.
 In the full edition, also the Linux desktop plugin in Claude Code. <!-- edition:full-line -->
-The Herdr read roles start without them.
 
 **Duty**:
 One open point of a coordinator: what is open, the next step, and the proof that closes it.
-The duties of a Herdr space are its duty book, a part of the task ledger file of that space.
 A task is the work of one pane; its duty stays open after the task is collected.
+The duties of a Herdr space are its duty book.
 _Avoid_: Todo, reminder
+
+**Standing order**:
+A text of the owner that all coordinators, or those of the named projects, follow until the owner replaces or ends it. It holds on one machine or on each named machine.
+_Avoid_: Memory, rule
 
 **servr**:
 The local web server of the optional module `servr`: one web app on `127.0.0.1` with the pages Artifactr, Walkr, Memory and Travelr.
@@ -67,9 +68,6 @@ The page of servr that lists the stored HTML and Markdown files, with their stor
 _Avoid_: Claude artifact
 
 **AWS rows**:
-The six optional rows of the Agent Toolkit for AWS: `aws-core`, `aws-agents`, `aws-data-analytics`, `aws-agents-for-devsecops`, `aws-startup-advisor` and `aws-emulator`.
-They come from one clone of the upstream repository at the commit of their `git` source, in a folder of the kit.
-On an upgrade, they follow the selection.
-A row that is off loses only the parts of the kit: the skills entries that name the kit clone, and the parts that a kit record names.
+The six optional choices of the Agent Toolkit for AWS: `aws-core`, `aws-agents`, `aws-data-analytics`, `aws-agents-for-devsecops`, `aws-startup-advisor` and `aws-emulator`.
 See [Agent Toolkit for AWS](docs/guides/aws-agent-toolkit.md).
 _Avoid_: AWS module, aws-toolkit

@@ -29,7 +29,7 @@ test("the Claude Code plugin carries byte-equal copies of the shared files", (t)
 	for (const module of ["claude-accounts.mjs", "quota-meters.mjs", "codex-cache.mjs", "command-rules.mjs", "bash-mode-rules.mjs"]) {
 		assert.deepEqual(readFileSync(join(plugin, "scripts", module)), readFileSync(join(shared, module)), module);
 	}
-	for (const module of ["watch-row.ts", "goal-row.ts"]) {
+	for (const module of ["watch-row.ts", "goal-row.ts", "handoff-row.ts"]) {
 		assert.deepEqual(readFileSync(join(plugin, "hooks", module)), readFileSync(join(shared, module)), module);
 	}
 });

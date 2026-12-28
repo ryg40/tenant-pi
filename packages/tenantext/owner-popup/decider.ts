@@ -1,4 +1,5 @@
 import { execFile } from "node:child_process";
+import { authorizeDecider } from "../../memory-chain/src/decider-key.mjs";
 import type { OwnerRow, RowOption } from "./rows.ts";
 
 /**
@@ -138,12 +139,6 @@ function isTimeoutError(err: unknown): boolean {
 	return name === "TimeoutError" || name === "AbortError";
 }
 
-function resolveKey(config: DeciderConfig): string | undefined {
-	if (config.apiKey !== undefined) return config.apiKey || undefined;
-	const envName = config.keyEnv ?? "DECISION_API_KEY";
-	return process.env[envName] || undefined;
-}
-
 export function resolveThresholds(partial?: Partial<DeciderThresholds>): DeciderThresholds {
 	return {
 		minTopProb: partial?.minTopProb ?? DEFAULT_THRESHOLDS.minTopProb,
@@ -281,9 +276,8 @@ export async function scoreRowWithDecider(
 	const timeoutMs = Math.max(1, timeoutOverrideMs ?? config.rowTimeoutMs ?? DECIDER_LIMITS.rowTimeoutMs);
 	const model = config.model ?? DEFAULT_DECIDER_MODEL;
 	const body = buildDeciderPayload(excerpt, { ...row, candidates }, model);
-	const key = resolveKey(config);
 	const headers: Record<string, string> = { "Content-Type": "application/json" };
-	if (key) headers.Authorization = `Bearer ${key}`;
+	authorizeDecider(headers, config.apiKey, process.env, config.keyEnv);
 
 	const t0 = performance.now();
 	try {

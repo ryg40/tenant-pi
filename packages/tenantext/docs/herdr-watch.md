@@ -97,6 +97,10 @@ The full edition looks for the scripts of the skill in this order:
 
 `herdr_watch_start` takes the first directory with `ask.py`. `herdr_spawn` takes the first directory with `spawn.py`, and then uses `ask.py` and `close.py` of the same directory. When a script is not found, the tool fails with an error that names each searched path. No process starts then.
 
+## Coordinator at the session start
+
+At the start of a session in the terminal interface, in a pane of the Herdr app, the extension runs `init.py --session-start` of the kit copy of the herdr skill. A session in the first tab becomes the coordinator of its space. The start of Pi does not wait. See `LAYOUT.md` of the herdr skill, "Session start".
+
 ## Notes of typed texts
 
 In a coordinator pane of the Herdr app, the extension gives each text that the owner types (the `input` event with the source `interactive`, in the terminal interface) and each answer of `ask_user_question` to `duty.py word` of the herdr skill. That script writes one note in the duty book for each. A dialog that the owner cancels gives nothing. The extension does not wait for the script and changes no input. A text that is not written gives a warning. See `SPAWN.md` of the herdr skill, "Notes of typed texts".
@@ -187,7 +191,7 @@ The `agy` part of this section is for the full edition only. <!-- edition:full-l
 While a Herdr pane waits for other panes, one row shows each wait, for example `watch: tenant-pi/worker1 12m · tenant-pi/reviewer1 3m`. With more than three waits, the row gives the count and the longest time. With no wait, the row is absent.
 
 - In Pi, `herdr-watch` shows the row directly above the editor in the terminal interface only. It reads the watch records at session start and every 10 seconds. Drawing the row makes no model request. The ledger check on the same timer can start a turn. The row includes `herdr_spawn`, `herdr_watch_start`, handoff children and waits from the shell of this pane.
-- In Claude Code, the row is the first row of the kit panel above the prompt: the module `claude-code/hooks/panel.tsx` of the `tenantext` plugin, see [the Claude Code panel](claude-code.md#claude-code-panel). The panel reads the record folder when the session starts and then every 10 seconds, so the age stays current. The kit status line of Claude Code has no watch row. <!-- edition:full-line -->
+- In Claude Code, the row is in the kit panel above the prompt: the module `claude-code/hooks/panel.tsx` of the `tenantext` plugin, see [the Claude Code panel](claude-code.md#claude-code-panel). The panel reads the record folder when the session starts and then every 10 seconds, so the age stays current. The kit status line of Claude Code has no watch row. <!-- edition:full-line -->
 - In `agy`, the row is the last row of the kit status line, `statusline-ops-footer.mjs`. Each run of the status line reads the folder one time (one `readdir`). <!-- edition:full-line -->
 
 The waits write the records:
@@ -267,6 +271,7 @@ The `status` line gives the meaning of the exit code of `ask.py`. The extension 
 | 0 | `reply` | Use the reply. |
 | 0 | `no new reply, read the screen` | `ask.py` found no new reply in the transcript. The output holds the screen tail. Read it. Do not send the prompt again before you know why. |
 | 0 | `no transcript path, read the screen` | Herdr gave no transcript path for the pane, so `ask.py` cannot read the reply. The output holds the screen tail. Read it. Possible causes: the Herdr integration of the harness is missing in the agent directory of the pane, the pane runs without `HERDR_SOCKET_PATH`, or the transcript file does not exist yet. For a Pi pane and a watch with a prompt (`herdr_spawn` or `herdr_watch_start`), `ask.py` first reads the session file of the pane on disk when exactly one file matches the prompt (a prompt of 20 characters or more); then the status is `reply` and a `note:` line names the file. `ask.py` keeps the path of that file in the pane record. A wait-only watch and `last-reply.py` then read the file that an earlier prompt in this pane found, when the record of the pane id, the agent name, the Pi harness and the header `cwd` of the file still agree. They also refuse the file when its header time is earlier than the pane record, or when another session file of the same folder has a later header time (after `/new`, `/resume` or a restart in the pane, or a later session in the same cwd). This status remains when no file or more than one file matches, after a stall of Herdr, and for a wait-only watch of a Pi pane with no earlier match. See [the Herdr Pi integration](../../../docs/herdr-setup.md#the-herdr-pi-integration). |
+| 0 | `cannot read transcript, read the screen` | The transcript of the pane exists, but each read of it failed. The output holds the screen tail, not a reply. Read it. Do not send the prompt again before you know why. |
 | 1 | `error, read the stderr file` | Read `stderr.txt`. For example, the session does not run inside a Herdr pane. |
 | 2 | `usage error or bad target, nothing sent` | Check the pane id with `panes.py` of the herdr skill. |
 | 3 | `busy, the pane works on another turn, nothing sent` | Start the watch again later. |

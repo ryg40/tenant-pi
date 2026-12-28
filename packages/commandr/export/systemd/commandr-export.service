@@ -1,0 +1,25 @@
+# One export of what Commandr knows. Files and commands: "Exports" in the README of commandr.
+[Unit]
+Description=Write the state of the spaces, the queue and the quotas into files for other programs
+# `hc` starts the Herdr app when it does not run, and the app would then end with this unit. So without its socket the unit
+# does nothing, and the files grow old.
+ConditionPathExists=%t/herdr-core/default.sock
+
+[Service]
+Type=oneshot
+# `commandr` starts with the `node` of this PATH, and `hc` and `python3` come from it too.
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+ExecStart=%h/.local/bin/commandr export run
+# The program ends by itself after 120 seconds.
+TimeoutStartSec=150
+Nice=10
+UMask=0077
+NoNewPrivileges=true
+# Only local sockets, which is how `hc` reaches the Herdr app of this machine. No network of its own.
+RestrictAddressFamilies=AF_UNIX
+RestrictNamespaces=true
+RestrictRealtime=true
+LockPersonality=true
+# Do not add ProtectSystem, ProtectHome, PrivateTmp, PrivateUsers or another option that needs a namespace. In a user
+# service each of them puts the program into its own user namespace. It could then not read which pane a session belongs
+# to in /proc, and each size would be unknown.

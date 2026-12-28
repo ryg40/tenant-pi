@@ -1,9 +1,11 @@
 import assert from "node:assert/strict";
 import test, { type TestContext } from "node:test";
+import childProcess from "node:child_process";
 import { EventEmitter } from "node:events";
 import { codexCache, codexSources, sharePiReading } from "../shared/codex-cache.mjs";
 import { setMeter } from "../shared/quota-meters.mjs";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import fs, { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ModelRuntime, type ExtensionAPI, type ExtensionContext, type ProviderConfig } from "@earendil-works/pi-coding-agent";
@@ -749,6 +751,22 @@ function meterProfile(t: TestContext) {
 	mkdirSync(profile, { recursive: true });
 	return { home, profile };
 }
+
+test("without flock, the shared cache starts only Python with the lock descriptor", t => {
+	const { home, profile } = meterProfile(t);
+	const { spawnSync } = childProcess, exists = fs.existsSync;
+	t.after(() => { childProcess.spawnSync = spawnSync; fs.existsSync = exists; syncBuiltinESMExports(); });
+	const started: string[] = [];
+	fs.existsSync = path => path !== "/usr/bin/flock" && exists(path);
+	childProcess.spawnSync = ((program: string, args: string[], options: object) => {
+		started.push(program);
+		return spawnSync(program === "/usr/bin/flock" ? "/nonexistent/flock" : program, args, options);
+	}) as typeof spawnSync;
+	syncBuiltinESMExports();
+	codexSources({ accounts: [accounts[0]] }, profile, () => false, codexCache(profile, home), true);
+	assert.deepEqual(started, ["python3"]);
+	assert.ok(exists(join(home, ".cache/claude-pi-footer/codex-usage.json")), "the lock was taken and the cache written");
+});
 
 test("a confirmed logout blocks the first late quota reply in Pi and the shared cache", async t => {
 	const { home, profile } = meterProfile(t);

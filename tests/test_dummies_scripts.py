@@ -1,6 +1,6 @@
-"""The two scripts of the dummies skill: the state switch and the log page.
+"""The two scripts of the dummies skill: the state switch and the session log.
 
-Offline: a fake `okknow` command and a fake `herdr` command are on a PATH that holds no
+Offline: a fake `herdr` command and a fake `hc` command are on a PATH that holds Git and no
 other command of the host. The home directory, the state file and each instruction file are
 in a temporary directory. The clock is `DUMMIES_NOW`. No test reads the session of the
 agent that runs the tests: the environment of each call is built from an empty one.
@@ -60,134 +60,10 @@ def setUpModule():
 
 NOW = "2026-01-05T20:07:30+00:00"
 EST = "EST (UTC-05:00)"
+LOG = "~/.config/dummies-skill/logs/demo/DUMMIES.md"
 BEGIN, END = "<!-- dummies-autostart:begin -->", "<!-- dummies-autostart:end -->"
 # The words of a credential name. A test joins a word and a value only when it runs.
 TOKEN, SECRET, PASSWORD, KEY = "tok" + "en", "sec" + "ret", "pass" + "word", "k" + "ey"
-
-FAKE_OKKNOW = textwrap.dedent('''\
-    #!%(python)s
-    """A fake okknow command. The pages are files below FAKE_OK_DIR/pages. FAKE_OK_MODE plants a failure."""
-    import json
-    import os
-    import re
-    import sys
-
-    ROOT = os.environ["FAKE_OK_DIR"]
-    MODE = os.environ.get("FAKE_OK_MODE", "")
-
-
-    def path(name):
-        return os.path.join(ROOT, "pages", name + ".md")
-
-
-    def load(name):
-        try:
-            with open(path(name), encoding="utf-8") as handle:
-                return handle.read()
-        except FileNotFoundError:
-            return None
-
-
-    def store(name, text):
-        os.makedirs(os.path.dirname(path(name)), exist_ok=True)
-        with open(path(name), "w", encoding="utf-8") as handle:
-            handle.write(text)
-
-
-    def body_start(text):
-        match = re.match(r"---\\n.*?\\n---\\n", text, re.S)
-        return match.end() if match else 0
-
-
-    def fail(message, code):
-        print("okknow: " + message, file=sys.stderr)
-        sys.exit(code)
-
-
-    def main():
-        argv = sys.argv[1:]
-        as_json = argv[:1] == ["--json"]
-        argv = argv[1:] if as_json else argv
-        command, rest = argv[0], argv[1:]
-        stdin = sys.stdin.read() if "-" in rest else ""
-        with open(os.path.join(ROOT, "calls.log"), "a", encoding="utf-8") as log:
-            log.write(json.dumps({"argv": argv, "stdin": stdin}) + "\\n")
-        if MODE == "down":
-            fail("cannot reach the knowledge base", 3)
-        if command == "read":
-            if rest[0] == os.environ.get("FAKE_OK_UNREADABLE"):
-                fail("read " + rest[0] + " returned HTTP 500", 3)
-            text = load(rest[0])
-            if text is None:
-                fail("not found: " + rest[0], 1)
-            sys.stdout.write(json.dumps({"docName": rest[0], "content": text}) if as_json else text)
-        elif command == "write":
-            name, position = rest[0], "append" if "--append" in rest else "replace"
-            if len(rest[rest.index("--summary") + 1]) > 80:
-                fail("--summary is too long", 2)
-            current = load(name)
-            if position == "replace":
-                if current is not None and "--replace" not in rest:
-                    fail(name + " exists. Read it first.", 2)
-                if not re.match(r"---\\n(?:.*\\n)*?type:\\s*\\S", stdin):
-                    fail("refused: a page needs frontmatter with a type", 2)
-                store(name, stdin)
-            else:
-                store(name, (current or "") + stdin)
-            print("wrote " + name + " (" + position + ")")
-        elif command == "call" and rest[0] == "edit":
-            document = json.loads(stdin if rest[1] == "-" else rest[1])["document"]
-            text = load(document["path"])
-            position = body_start(text or "") - 1
-            for _ in range(document.get("occurrence") or 1):
-                position = (text or "").find(document["find"], position + 1)
-                if position < 0:
-                    break
-            if text is None or position < 0:
-                print(json.dumps({"content": [{"type": "text", "text": "Text not found"}], "isError": True}))
-                fail("edit returned isError", 1)
-            changed = text[:position] + document["replace"] + text[position + len(document["find"]):]
-            if MODE == "refuse-shortening" and len(document["replace"]) < len(document["find"]):
-                fail("refused the edit that shortens the page", 1)
-            if MODE == "edit-lost":
-                changed = text
-            elif MODE == "edit-damages":
-                changed = changed.replace("**Next:**", "**Next:** (changed)")
-            elif MODE == "edit-other-writer":
-                changed = changed.replace(document["replace"], OTHER + "\\n\\n" + document["replace"])
-            elif MODE == "edit-below":
-                # The new entry goes to the end of the page, below each older entry.
-                entry = document["replace"][:len(document["replace"]) - len(document["find"])].rstrip()
-                changed = text.rstrip() + "\\n\\n" + entry + "\\n"
-            store(document["path"], changed)
-            print(json.dumps({"content": [{"type": "text", "text": "edited"}], "isError": False}))
-        elif command == "ls":
-            folder = rest[0] if rest else "."
-            names = sorted(os.listdir(os.path.join(ROOT, "pages", folder)))
-            sys.stdout.write(json.dumps({"text": folder + "/:\\n" + "\\n".join(names)}))
-        elif command == "call" and rest[0] == "exec":
-            found = []
-            for folder, _, files in os.walk(os.path.join(ROOT, "pages")):
-                if "DUMMIES.md" in files:
-                    name = os.path.relpath(os.path.join(folder, "DUMMIES.md"), os.path.join(ROOT, "pages"))
-                    text = load(name[:-3])
-                    zone = re.search(r"(?m)^timezone:\\s*(.+)$", text[:body_start(text)])
-                    found.append({"path": name, "frontmatter": {"timezone": zone.group(1)} if zone else {}})
-            found.sort(key=lambda item: item["path"])
-            if MODE == "exec-plain":
-                content = {"text": "\\n".join("./" + item["path"] for item in found)}
-            else:
-                content = {"text": "", "enrichedPaths": found}
-            print(json.dumps({"content": [], "structuredContent": content}))
-        else:
-            fail("the fake has no command " + command, 2)
-
-
-    OTHER = ("### Jan 5, 2026, 3:07 PM EST | Agent: Pi | Model: other/model | Entry of another writer\\n\\n"
-             "**Goal:** G.\\n\\n**Executed:** E.\\n\\n**Relevance:** ONE MORE WRITER WAS HERE.\\n\\n"
-             "**Effects:** F.\\n\\n**Next:** N.")
-    main()
-    ''')
 
 FAKE_HERDR = textwrap.dedent('''\
     #!%(python)s
@@ -320,35 +196,34 @@ class Sandbox(unittest.TestCase):
         temp = tempfile.TemporaryDirectory(prefix="tenantpi-dummies-")
         self.addCleanup(temp.cleanup)
         self.work = Path(temp.name)
-        self.home, self.bin, self.tools, self.ok = (self.work / name for name in ("home", "bin", "tools", "ok"))
-        for directory in (self.home, self.bin, self.tools, self.ok / "pages"):
+        self.home, self.bin, self.tools = (self.work / name for name in ("home", "bin", "tools"))
+        for directory in (self.home, self.bin, self.tools):
             directory.mkdir(parents=True)
-        for name, text in (("okknow", FAKE_OKKNOW), ("herdr", FAKE_HERDR), ("hc", FAKE_HC)):
+        for name, text in (("herdr", FAKE_HERDR), ("hc", FAKE_HC)):
             path = self.bin / name
             path.write_text(text % {"python": sys.executable}, encoding="utf-8")
             path.chmod(path.stat().st_mode | stat.S_IXUSR)
         if shutil.which("git"):
             (self.tools / "git").symlink_to(shutil.which("git"))
 
-    def env(self, okknow=True, **extra):
-        path = (str(self.bin) + os.pathsep if okknow else "") + str(self.tools)
+    def env(self, **extra):
+        path = str(self.bin) + os.pathsep + str(self.tools)
         base = {"PATH": path, "HOME": str(self.home), "LANG": "C", "PYTHONDONTWRITEBYTECODE": "1",
-                "FAKE_OK_DIR": str(self.ok), "DUMMIES_NOW": NOW,
+                "DUMMIES_NOW": NOW, "GIT_CONFIG_NOSYSTEM": "1",
                 # A temporary directory inside a repository is still no repository for a test.
                 "GIT_CEILING_DIRECTORIES": str(self.work.parent)}
         base.update({key: value for key, value in extra.items() if value is not None})
         return base
 
-    def run_script(self, script, *args, stdin=None, okknow=True, **extra):
-        # Keep real entry-point, exit-code and stdin coverage in these five tests.
+    def run_script(self, script, *args, stdin=None, **extra):
+        # Keep real entry-point, exit-code and stdin coverage in these three tests.
         smoke = {"test_wrong_arguments_exit_2", "test_no_file_means_off_and_status_writes_nothing",
-                 "test_without_okknow_add_writes_one_entry_in_the_local_file_of_the_user",
-                 "test_a_failure_of_okknow_is_exit_3", "test_a_local_file_that_the_user_named_needs_no_okknow"}
+                 "test_outside_a_repository_add_writes_the_file_of_the_user"}
         if self._testMethodName in smoke:
             return subprocess.run([sys.executable, str(script), *args], input=stdin, capture_output=True, encoding="utf-8",
-                                  env=self.env(okknow, **extra), cwd=self.work)
+                                  env=self.env(**extra), cwd=self.work)
         out, err = TextCapture(), TextCapture()
-        with mock.patch.dict(os.environ, self.env(okknow, **extra), clear=True), contextlib.chdir(self.work), \
+        with mock.patch.dict(os.environ, self.env(**extra), clear=True), contextlib.chdir(self.work), \
                 contextlib.redirect_stdout(out), contextlib.redirect_stderr(err), \
                 mock.patch.object(sys, "stdin", io.TextIOWrapper(io.BytesIO((stdin or "").encode()), encoding="utf-8")), \
                 mock.patch.object(sys, "argv", [str(script), *args]):
@@ -359,12 +234,9 @@ class Sandbox(unittest.TestCase):
                 code = stop.code
         return subprocess.CompletedProcess([str(script), *args], code, out.getvalue(), err.getvalue())
 
-    def calls(self):
-        log = self.ok / "calls.log"
-        return [json.loads(line)["argv"] for line in log.read_text(encoding="utf-8").splitlines()] if log.exists() else []
-
-    def page_file(self, name="projects/demo/DUMMIES"):
-        return self.ok / "pages" / (name + ".md")
+    def log_file(self, project="demo"):
+        """The log of a project outside a repository."""
+        return self.home / ".config/dummies-skill/logs" / project / "DUMMIES.md"
 
 
 class StateTests(Sandbox):
@@ -1002,25 +874,21 @@ class CoreEditionTests(Sandbox):
         return result, opened
 
     def test_each_command_refuses_claude_and_agy_before_it_opens_a_file(self):
-        # Defect: with CLAUDECODE=1 the core read an existing page in `page.py init`, `recent` and `check` (exit 0),
-        # archived entries in `trim`, read the state file and the body in `add` before the refusal, and wrote the
-        # state file in `state.py log` and `format`.
+        # Defect: with CLAUDECODE=1 the core read an existing log in `page.py recent` and `check` (exit 0), read the
+        # state file and the body in `add` before the refusal, and wrote the state file in `state.py log` and `format`.
         session = self.home / ".claude/projects/-work-demo/session-a.jsonl"
         session.parent.mkdir(parents=True)
         session.write_text(json.dumps({"type": "assistant", "message": {
             "role": "assistant", "model": "claude-example-1"}}) + "\n", encoding="utf-8")
-        page, body = self.home / "DUMMIES.md", self.home / "body.md"
+        page = self.log_file()
+        page.parent.mkdir(parents=True)
         state = self.home / ".config/dummies-skill/state.json"
         page.write_text(HAND_MADE, encoding="utf-8")
-        body.write_text(BODY, encoding="utf-8")
-        state.parent.mkdir(parents=True)
+        state.parent.mkdir(parents=True, exist_ok=True)
         state.write_text(json.dumps({"pi": "on"}) + "\n", encoding="utf-8")
-        local = ("--project", "demo", "--file", str(page))
-        add = ("add", *local, "--summary", "S", "--body-file", str(body))
-        trim, log_off = ("page.py", "trim", *local), ("state.py", "log", "off")
-        commands = [("page.py", "heading", *local), ("page.py", "init", *local), ("page.py", *add), trim,
-                    ("page.py", "recent", *local), ("page.py", "check", *local),
-                    ("page.py", "init", "--project", "demo", "--file", str(self.home / "new.md"), "--zone", EST),
+        local = ("--project", "demo")
+        add, check, log_off = ("add", *local, "--summary", "S"), ("page.py", "check", *local), ("state.py", "log", "off")
+        commands = [("page.py", *add), check, ("page.py", "recent", *local),
                     ("state.py", "status"), ("state.py", "on", "--autostart"), ("state.py", "off"), log_off,
                     ("state.py", "format", "detailed")]
         cases = [(command, env) for command in commands for env in (
@@ -1036,148 +904,58 @@ class CoreEditionTests(Sandbox):
                 self.assertEqual(set(), opened)
                 self.assertEqual(before, self.files())
         # With no detected harness the commands run as before, and the sentinel sees their reads.
-        for (script, *args), read in ((trim, page), (log_off, state)):
+        for (script, *args), read in ((check, page), (log_off, state)):
             with self.subTest(script=script, args=args, harness=None):
                 result, opened = self.run_watched(script, *args)
                 self.assertEqual(0, result.returncode, result.stderr)
                 self.assertIn(read.resolve(), opened)
 
 
-class PageTests(Sandbox):
-    def page(self, *args, stdin=None, okknow=True, harness=True, **extra):
+class LogTests(Sandbox):
+    """The log and its entries, outside a repository: the file of the user."""
+
+    def page(self, *args, stdin=None, harness=True, **extra):
         if harness and not {"AI_AGENT", "CLAUDECODE", "PI_CODING_AGENT"} & set(extra):
             extra.setdefault("CLAUDECODE", "1")
             extra.setdefault("CLAUDE_CODE_SESSION_ID", "session-a")
-        return self.run_script(PAGE, *args, stdin=stdin, okknow=okknow, **extra)
+        return self.run_script(PAGE, *args, stdin=stdin, **extra)
 
     def init(self, project="demo", zone=EST):
-        result = self.page("init", "--project", project, "--zone", zone)
-        self.assertEqual(0, result.returncode, result.stderr)
-        return result
+        """A new log with a fixed zone: a log that the script makes has the zone of the system clock."""
+        self.log_file(project).parent.mkdir(parents=True)
+        self.log_file(project).write_text(load_module(PAGE, "dummies_page_init").new_text(project, zone), encoding="utf-8")
 
     def add(self, summary, *args, body=BODY, **extra):
         return self.page("add", "--project", "demo", "--summary", summary, "--model", "example/model", *args,
                          stdin=body, **extra)
 
-    def entries(self, name="projects/demo/DUMMIES"):
-        text = self.page_file(name).read_text(encoding="utf-8")
-        return [line for line in text.splitlines() if line.startswith("### ")]
+    def entries(self):
+        return [line for line in self.log_file().read_text(encoding="utf-8").splitlines() if line.startswith("### ")]
 
-    # --- no knowledge base ---
-
-    def test_without_okknow_add_writes_one_entry_in_the_local_file_of_the_user(self):
-        result = self.page("add", "--summary", "S", "--project", "demo", stdin=BODY, okknow=False)
+    def test_outside_a_repository_add_writes_the_file_of_the_user(self):
+        result = self.page("add", "--summary", "S", "--project", "demo", stdin=BODY)
         self.assertEqual(0, result.returncode, result.stderr)
-        log = self.home / ".config/dummies-skill/logs/demo/DUMMIES.md"
-        self.assertIn("added: ~/.config/dummies-skill/logs/demo/DUMMIES.md | ", result.stdout)
-        self.assertEqual(1, sum(line.startswith("### ") for line in log.read_text(encoding="utf-8").splitlines()))
+        log = self.log_file()
+        self.assertIn(f"added: {LOG} | ", result.stdout)
+        self.assertEqual(1, len(self.entries()))
         self.assertEqual((0o700, 0o600), (log.parent.stat().st_mode & 0o777, log.stat().st_mode & 0o777))
-        # No file in the current directory or in a repository: the one file is in the config directory of the user.
+        # No file in the current directory: the one file is in the config directory of the user.
         self.assertEqual([log], sorted(self.work.rglob("*.md")))
-        self.assertIn("| entries: 1", self.page("recent", "--project", "demo", okknow=False).stdout)
+        self.assertEqual(0, self.page("check", "--project", "demo").returncode)
 
-    @slow
-    def test_a_failure_of_okknow_is_exit_3(self):
-        self.init()
-        for args in (("heading",), ("init",), ("add", "--summary", "S"), ("recent",), ("check",)):
-            with self.subTest(command=args[0]):
-                result = self.page(*args, "--project", "demo", stdin=BODY, FAKE_OK_MODE="down")
-                self.assertEqual(3, result.returncode, result.stdout)
-                self.assertIn("okknow read failed with exit 3: okknow: cannot reach the knowledge base", result.stderr)
-
-    # --- init ---
-
-    def test_init_makes_a_page_that_follows_the_contract(self):
-        result = self.init()
-        self.assertEqual("created: projects/demo/DUMMIES | zone: EST (UTC-05:00) (from the argument) | handoffs: none\n",
-                         result.stdout)
-        text = self.page_file().read_text(encoding="utf-8")
-        self.assertTrue(text.startswith("---\ntype: Session Log\ntitle: demo human session log\n"))
-        for line in ("order: newest-first", "timezone: EST (UTC-05:00)", "  - demo", "# demo human session log",
-                     "## Update contract for agents", "## Session entries", "No entry yet."):
-            self.assertIn(line, text.splitlines())
-        self.assertNotIn("{", text.replace("{title}", ""))
-        self.assertNotIn("handoffs", text)
-        self.assertEqual("check: valid | projects/demo/DUMMIES | entries: 0 | zone: EST (UTC-05:00)\n",
-                         self.page("check", "--project", "demo").stdout)
-        # A second init reads the page and writes nothing.
-        before = len(self.calls())
-        again = self.page("init", "--project", "demo", "--zone", "UTC")
-        self.assertEqual("exists: projects/demo/DUMMIES | zone: EST (UTC-05:00) | nothing written\n", again.stdout)
-        self.assertEqual([["read", "projects/demo/DUMMIES"]], self.calls()[before:])
-        self.assertEqual(text, self.page_file().read_text(encoding="utf-8"))
-
-    @slow
-    def test_zone_of_a_new_page(self):
-        # No argument and no other page: the agent asks the user. Nothing is written.
-        ask = self.page("init", "--project", "demo")
-        self.assertEqual(7, ask.returncode)
-        self.assertIn("Ask the user one time for the zone of projects/demo/DUMMIES.", ask.stderr)
-        self.assertIn('run init --zone "<label> (UTC+HH:MM)". With no answer, run init --zone UTC.', ask.stderr)
-        self.assertFalse(self.page_file().exists())
-        self.assertNotIn("write", [call[0] for call in self.calls()])
-        # A zone that is no label with a fixed offset is refused.
-        for zone in ("EST", "America/New_York", "EST (UTC-5)", "EST (UTC-25:00)", "(UTC+00:00)"):
-            with self.subTest(zone=zone):
-                self.assertEqual(2, self.page("init", "--project", "demo", "--zone", zone).returncode)
-        # The short word UTC is the zone of the kit when the user gives none.
-        self.assertIn("zone: UTC (UTC+00:00) (from the argument)", self.init("first", "UTC").stdout)
-        self.assertIn("timezone: UTC (UTC+00:00)", self.page_file("projects/first/DUMMIES").read_text())
-        # Another page of the knowledge base gives its zone: one read-only call finds it.
-        self.init("other", "IST (UTC+05:30)")
-        self.page_file("projects/first/DUMMIES").unlink()
-        taken = self.page("init", "--project", "demo")
-        self.assertEqual("created: projects/demo/DUMMIES | zone: IST (UTC+05:30) (from projects/other/DUMMIES) | "
-                         "handoffs: none\n", taken.stdout)
-        # The same with a knowledge base that answers with paths only.
-        self.page_file().unlink()
-        plain = self.page("init", "--project", "demo", FAKE_OK_MODE="exec-plain")
-        self.assertIn("zone: IST (UTC+05:30) (from projects/other/DUMMIES)", plain.stdout)
-
-    def test_init_adds_one_pointer_line_to_the_handoffs_page(self):
-        handoffs = self.page_file("projects/demo/handoffs")
-        handoffs.parent.mkdir(parents=True)
-        handoffs.write_text("---\ntype: Handoffs\n---\n# Handoffs\n\n- First line.\n", encoding="utf-8")
-        result = self.init()
-        self.assertTrue(result.stdout.endswith("| handoffs: pointer added\n"), result.stdout)
-        lines = handoffs.read_text(encoding="utf-8").splitlines()
-        self.assertEqual("- 2026-01-05T20:07Z: The human session log of this project is [DUMMIES](./DUMMIES.md). "
-                         "Read its newest entry first. The dummies skill adds one entry at the end of the work of a "
-                         "session.", lines[-1])
-        self.assertEqual("- First line.", lines[-2])
-        self.assertIn("Earlier project context is in [handoffs](./handoffs.md).", self.page_file().read_text())
-        appends = [call for call in self.calls() if call[0] == "write" and "--append" in call]
-        self.assertEqual(1, len(appends))
-        self.assertEqual("projects/demo/handoffs", appends[0][1])
-        # A page that names the log already gets no second line.
-        self.page_file().unlink()
-        self.assertTrue(self.init().stdout.endswith("| handoffs: the pointer is there already\n"))
-        self.assertEqual(1, handoffs.read_text(encoding="utf-8").count("DUMMIES.md"))
-
-    # --- heading ---
-
-    def test_heading_has_the_time_of_the_zone_the_agent_and_the_model(self):
-        self.init()
-        result = self.page("heading", "--project", "demo", "--summary", "Fork updated", "--model", "example/model")
-        self.assertEqual(["### Jan 5, 2026, 3:07 PM EST | Agent: Claude Code | Model: example/model | Fork updated",
-                          "Recorded: 2026-01-05T15:07:30-05:00 | Session: session-a", "model source: argument"],
-                         result.stdout.splitlines())
-        self.assertEqual([["read", "projects/demo/DUMMIES"]], self.calls()[-1:])
-        # Midnight and noon in the zone of the page, and a day that changes with the zone.
-        for now, expected in (("2026-03-01T05:00:00+00:00", "### Mar 1, 2026, 12:00 AM EST |"),
-                              ("2026-03-01T17:05:00+00:00", "### Mar 1, 2026, 12:05 PM EST |"),
-                              ("2026-01-01T03:59:59+00:00", "### Dec 31, 2025, 10:59 PM EST |"),
-                              ("2026-07-04T13:09:00+02:00", "### Jul 4, 2026, 6:09 AM EST |")):
-            with self.subTest(now=now):
-                self.assertTrue(self.page("heading", "--project", "demo", DUMMIES_NOW=now).stdout.startswith(expected))
-        # With no page the zone comes from the argument, and with none the command stops.
-        self.assertEqual(6, self.page("heading", "--project", "absent").returncode)
-        self.assertTrue(self.page("heading", "--project", "absent", "--zone", "UTC").stdout.startswith(
-            "### Jan 5, 2026, 8:07 PM UTC | Agent: Claude Code | Model: unknown | <summary>\n"))
+    # --- the session data ---
 
     def test_model_comes_from_the_session_data_and_is_never_a_guess(self):
-        self.init()
-        heading = lambda **extra: self.page("heading", "--project", "demo", "--summary", "S", **extra).stdout.splitlines()  # noqa: E731
+        def facts(*args, harness=True, **extra):
+            """(agent, model, session, source) of `add`, or the exit code of a refusal."""
+            result = self.page("add", "--again", "--project", "demo", "--summary", "S", *args, harness=harness, stdin=BODY,
+                               **extra)
+            if result.returncode:
+                return result.returncode
+            entry = load_module(PAGE, "dummies_page_facts").Page(self.log_file().read_text(encoding="utf-8")).entries[0]
+            self.log_file().unlink()
+            return entry.match["agent"], entry.match["model"], entry.session, re.search(r" \((.+)\) \| older", result.stdout)[1]
+
         # Claude Code: the session file of the session identifier. A side chain and a synthetic line do not count.
         projects = self.home / ".claude/projects/-work-demo"
         projects.mkdir(parents=True)
@@ -1188,51 +966,39 @@ class PageTests(Sandbox):
                 {"type": "assistant", "message": {"role": "assistant", "model": "claude-example-1"}},
                 {"type": "assistant", "message": {"role": "assistant", "model": "claude-example-2"}}]
         (projects / "session-a.jsonl").write_text("not json\n" + "\n".join(map(json.dumps, rows)) + "\n", encoding="utf-8")
-        lines = heading()
-        self.assertIn("| Agent: Claude Code | Model: claude-example-1, claude-example-2 | S", lines[0])
-        self.assertEqual(["Recorded: 2026-01-05T15:07:30-05:00 | Session: session-a", "model source: session file"], lines[1:])
+        both = "claude-example-1, claude-example-2"
+        self.assertEqual(("Claude Code", both, "session-a", "session file"), facts())
         # The session data wins over the argument.
-        self.assertIn("| Model: claude-example-1, claude-example-2 |",
-                      self.page("heading", "--project", "demo", "--model", "guess").stdout)
+        self.assertEqual(both, facts("--model", "guess")[1])
         # Pi: the session file of the harness, then the selected model of the harness. An alias stays an alias.
         session = self.work / "pi-session.jsonl"
         session.write_text("\n".join(map(json.dumps, [
             {"type": "session", "id": "pi-session-7"},
             {"type": "message", "message": {"role": "assistant", "provider": "router", "model": "router/alias"}}])) + "\n")
         pi = {"AI_AGENT": "pi", "PI_CODING_AGENT": "true", "PI_SESSION_ID": "pi-session-7", "PI_MODEL": "other/selected"}
-        lines = heading(PI_SESSION_FILE=str(session), **pi)
-        self.assertIn("| Agent: Pi | Model: router/alias | S", lines[0])
-        self.assertEqual(["Recorded: 2026-01-05T15:07:30-05:00 | Session: pi-session-7", "model source: session file"], lines[1:])
-        lines = heading(**pi)
-        self.assertIn("| Agent: Pi | Model: other/selected | S", lines[0])
-        self.assertEqual("model source: PI_MODEL", lines[2])
+        self.assertEqual(("Pi", "router/alias", "pi-session-7", "session file"), facts(PI_SESSION_FILE=str(session), **pi))
+        self.assertEqual(("Pi", "other/selected", "pi-session-7", "PI_MODEL"), facts(**pi))
         # Herdr names the session of the pane when the harness gives none.
         record = {"agent": "pi", "name": "demo-coordinator-1", "agent_session": {"kind": "path", "value": str(session)}}
-        lines = heading(harness=False, HERDR_ENV="1", HERDR_PANE_ID="w1:p1", FAKE_HERDR_AGENT=json.dumps(record))
-        self.assertIn("| Agent: Pi | Model: router/alias | S", lines[0])
-        self.assertIn("| Session: pi-session-7", lines[1])
+        self.assertEqual(("Pi", "router/alias", "pi-session-7", "session file"),
+                         facts(harness=False, HERDR_ENV="1", HERDR_PANE_ID="w1:p1", FAKE_HERDR_AGENT=json.dumps(record)))
         record = {"agent": "claude", "agent_session": {"kind": "id", "value": "session-a"}}
-        lines = heading(harness=False, HERDR_ENV="1", HERDR_PANE_ID="w1:p1", FAKE_HERDR_AGENT=json.dumps(record))
-        self.assertIn("| Agent: Claude Code | Model: claude-example-1, claude-example-2 | S", lines[0])
+        self.assertEqual(("Claude Code", both, "session-a", "session file"),
+                         facts(harness=False, HERDR_ENV="1", HERDR_PANE_ID="w1:p1", FAKE_HERDR_AGENT=json.dumps(record)))
         # No session data and no argument: unknown.
-        lines = heading(CLAUDECODE="1", CLAUDE_CODE_SESSION_ID="no-such-session")
-        self.assertIn("| Agent: Claude Code | Model: unknown | S", lines[0])
-        self.assertEqual("model source: not known", lines[2])
-        lines = heading(CLAUDECODE="1")
-        self.assertEqual("Recorded: 2026-01-05T15:07:30-05:00 | Session: unknown", lines[1])
-        # No harness: the agent name comes from the argument, or the command stops.
-        self.assertEqual(2, self.page("heading", "--project", "demo", harness=False).returncode)
-        named = self.page("heading", "--project", "demo", "--agent", "Other | Agent", "--model", "m", harness=False)
-        self.assertIn("| Agent: Other / Agent | Model: m | <summary>", named.stdout)
+        self.assertEqual(("Claude Code", "unknown", "no-such-session", "not known"),
+                         facts(CLAUDECODE="1", CLAUDE_CODE_SESSION_ID="no-such-session"))
+        # No harness: the command stops.
+        self.assertEqual(2, facts("--session", "s", harness=False))
 
     # --- add ---
 
     def test_add_puts_each_entry_directly_below_the_entries_heading(self):
         self.init()
         first = self.add("Fork updated to v2.4.0")
-        self.assertEqual("added: projects/demo/DUMMIES | Jan 5, 2026, 3:07 PM EST | Agent: Claude Code | "
+        self.assertEqual(f"added: {LOG} | Jan 5, 2026, 3:07 PM EST | Agent: Claude Code | "
                          "Model: example/model (argument) | older entries unchanged: 0\n", first.stdout)
-        text = self.page_file().read_text(encoding="utf-8")
+        text = self.log_file().read_text(encoding="utf-8")
         self.assertNotIn("No entry yet.", text)
         tail = text[text.index("## Session entries"):]
         self.assertTrue(tail.startswith(
@@ -1253,189 +1019,37 @@ class PageTests(Sandbox):
         self.assertEqual(["### Jan 5, 2026, 9:30 PM EST | Agent: Claude Code | Model: example/model | Deployed",
                           "### Jan 5, 2026, 3:07 PM EST | Agent: Claude Code | Model: example/model | Fork updated to v2.4.0"],
                          self.entries())
-        self.assertTrue(self.page_file().read_text(encoding="utf-8").rstrip().endswith(first_entry))
+        self.assertTrue(self.log_file().read_text(encoding="utf-8").rstrip().endswith(first_entry))
         self.assertEqual(text[:text.index("## Session entries")],
-                         self.page_file().read_text(encoding="utf-8")[:text.index("## Session entries")])
+                         self.log_file().read_text(encoding="utf-8")[:text.index("## Session entries")])
         self.assertEqual(0, self.page("check", "--project", "demo").returncode)
-        # Each write is one targeted edit. No call replaces the page, deletes a page or asks for a credential.
-        calls = self.calls()
-        edits = [call for call in calls if call[:2] == ["call", "edit"]]
-        self.assertEqual(2, len(edits))
-        self.assertEqual({"read", "write", "call"}, {call[0] for call in calls})
-        self.assertEqual({("call", "edit"), ("call", "exec")} & {tuple(call[:2]) for call in calls}, {("call", "edit")})
-        self.assertFalse([call for call in calls if "--replace" in call or "--prepend" in call])
-        self.assertEqual(1, len([call for call in calls if call[0] == "write"]))
-        log = [json.loads(line) for line in (self.ok / "calls.log").read_text(encoding="utf-8").splitlines()]
-        requests = [json.loads(item["stdin"]) for item in log if item["argv"][:2] == ["call", "edit"]]
-        self.assertEqual("No entry yet.", requests[0]["document"]["find"])
-        self.assertEqual("### Jan 5, 2026, 3:07 PM EST | Agent: Claude Code | Model: example/model | Fork updated to v2.4.0",
-                         requests[1]["document"]["find"])
-        self.assertNotIn("occurrence", requests[1]["document"])
-        self.assertEqual("claude/example/model demo: add DUMMIES entry", requests[1]["summary"])
-        self.assertTrue(all(len(request["summary"]) <= 80 for request in requests))
-
-    def seed_twenty_entries(self, filler=()):
-        head, first = HAND_MADE.split("\n## Session entries\n\n")
-        entries = [first.rstrip().replace("First hand-made entry", f"Hand-made entry {n}") for n in range(20, 0, -1)]
-        # `filler` gives (position, bytes): a paragraph of that size makes the entry large.
-        for position, size in filler:
-            entries[position] += "\n\n" + "f" * size
-        self.page_file().parent.mkdir(parents=True)
-        self.page_file().write_text(head + "\n## Session entries\n\n" + "\n\n".join(entries) + "\n\n## End\n", encoding="utf-8")
-        return entries
-
-    def whole_entries(self, name="projects/demo/DUMMIES"):
-        page = load_module(PAGE, "dummies_page").Page(self.page_file(name).read_text(encoding="utf-8"))
-        return [entry.text for entry in page.entries]
-
-    def test_add_above_twenty_keeps_ten_then_the_next_add_moves_nothing(self):
-        older = self.seed_twenty_entries()
-        trim = self.page("trim", "--project", "demo")
-        self.assertEqual(0, trim.returncode, trim.stderr)
-        self.assertEqual(older, self.whole_entries())
-        self.assertFalse(self.page_file("projects/demo/DUMMIES-archive").exists())
-        result = self.add("Entry twenty one")
-        self.assertEqual(0, result.returncode, result.stderr)
-        kept = self.whole_entries()
-        self.assertIn("Entry twenty one", kept[0].splitlines()[0])
-        self.assertEqual(older[:9], kept[1:])
-        self.assertEqual(older[9:], self.whole_entries("projects/demo/DUMMIES-archive"))
-        next_add = self.add("Entry twenty two", "--again")
-        self.assertEqual(0, next_add.returncode, next_add.stderr)
-        self.assertEqual(kept, self.whole_entries()[1:])
-        self.assertEqual(older[9:], self.whole_entries("projects/demo/DUMMIES-archive"))
-        self.assertIn("## End", self.page_file().read_text(encoding="utf-8").splitlines())
-
-    def test_add_recovers_after_the_edit_that_shortens_the_page_fails(self):
-        older = self.seed_twenty_entries()
-        first = self.add("Entry twenty one", FAKE_OK_MODE="refuse-shortening")
-        self.assertEqual(0, first.returncode, first.stderr)
-        self.assertTrue(first.stdout.rstrip().endswith(" | archive: not done"), first.stdout)
-        pending = self.whole_entries()
-        self.assertEqual(older, pending[1:])
-        self.assertEqual(older[9:], self.whole_entries("projects/demo/DUMMIES-archive"))
-        second = self.add("Entry twenty two", "--again")
-        self.assertEqual(0, second.returncode, second.stderr)
-        self.assertEqual(pending[:9], self.whole_entries()[1:])
-        self.assertEqual(pending[9:], self.whole_entries("projects/demo/DUMMIES-archive"))
-        self.assertIn("## End", self.page_file().read_text(encoding="utf-8").splitlines())
-
-    def test_an_interrupted_split_move_interrupted_again_keeps_each_entry_once_in_order(self):
-        # Eleven entries fill the archive page almost to the safe size: a twelfth entry needs a new page.
-        older = self.seed_twenty_entries(filler=[(n, 36000) for n in range(20)])
-        first = self.add("Entry twenty one", FAKE_OK_MODE="refuse-shortening")
-        self.assertTrue(first.stdout.rstrip().endswith(" | archive: not done"), first.stdout)
-        self.assertEqual(older[9:], self.whole_entries("projects/demo/DUMMIES-archive"))
-        second = self.add("Entry twenty two", "--again", FAKE_OK_MODE="refuse-shortening")
-        self.assertTrue(second.stdout.rstrip().endswith(" | archive: not done"), second.stdout)
-        pending = self.whole_entries()
-        self.assertEqual(older, pending[2:])
-        trim = self.page("trim", "--project", "demo")
-        self.assertEqual(0, trim.returncode, trim.stderr)
-        self.assertEqual(pending[:10], self.whole_entries())
-        self.assertEqual(pending[10:], self.whole_entries("projects/demo/DUMMIES-archive-2") +
-                         self.whole_entries("projects/demo/DUMMIES-archive"))
-        self.assertFalse(self.page_file("projects/demo/DUMMIES-archive-3").exists())
-
-    def test_a_move_that_cannot_fit_on_a_new_archive_page_writes_nothing(self):
-        page = load_module(PAGE, "dummies_page")
-        older = self.seed_twenty_entries(filler=[(19, page.ARCHIVE_SAFE_BYTES)])
-        result = self.add("Entry twenty one")
-        self.assertTrue(result.stdout.rstrip().endswith(" | archive: not done"), result.stdout)
-        self.assertEqual(older, self.whole_entries()[1:])
-        self.assertEqual([], list(self.page_file().parent.glob("DUMMIES-archive*")))
-
-    def test_a_full_archive_stays_and_the_move_starts_the_next_numbered_page(self):
-        older = self.seed_twenty_entries()
-        page = load_module(PAGE, "dummies_page")
-        full = self.page_file("projects/demo/DUMMIES-archive")
-        full.write_text("---\ntype: Session Log\n---\n\n## Session entries\n\n" + "x" * page.ARCHIVE_SAFE_BYTES + "\n",
-                        encoding="utf-8")
-        hand_renamed = self.page_file("projects/demo/DUMMIES-archive-1")
-        hand_renamed.write_text("old archive\n", encoding="utf-8")
-        saved = (full.read_bytes(), hand_renamed.read_bytes())
-        # A read of the hand-renamed page fails, as a page over the open limit does.
-        unreadable = {"FAKE_OK_UNREADABLE": "projects/demo/DUMMIES-archive-1"}
-        result = self.add("Entry twenty one", **unreadable)
-        self.assertEqual(0, result.returncode, result.stderr)
-        self.assertNotIn("archive: not done", result.stdout)
-        self.assertEqual(older[:9], self.whole_entries()[1:])
-        self.assertEqual(older[9:], self.whole_entries("projects/demo/DUMMIES-archive-2"))
-        self.assertEqual(saved, (full.read_bytes(), hand_renamed.read_bytes()))
-        # The next move goes to the active page: the numbered page with the highest number.
-        for number in range(10):
-            self.assertEqual(0, self.add(f"Entry {number}", "--again", **unreadable).returncode)
-        pending = self.whole_entries()
-        last = self.add("Entry 10", "--again", **unreadable)
-        self.assertNotIn("archive: not done", last.stdout)
-        self.assertEqual(pending[:9], self.whole_entries()[1:])
-        self.assertEqual(pending[9:] + older[9:], self.whole_entries("projects/demo/DUMMIES-archive-2"))
-        self.assertEqual(saved, (full.read_bytes(), hand_renamed.read_bytes()))
-        self.assertFalse(self.page_file("projects/demo/DUMMIES-archive-3").exists())
-
-    def test_a_full_local_archive_file_stays_and_trim_starts_the_next_numbered_file(self):
-        entries = self.seed_twenty_entries()
-        entries.append(entries[0].replace("Hand-made entry 20", "Hand-made entry 0"))
-        page = load_module(PAGE, "dummies_page")
-        log = self.work / "notes/DUMMIES.md"
-        log.parent.mkdir()
-        log.write_text(self.page_file().read_text(encoding="utf-8").replace("\n\n## End", "\n\n" + entries[-1] + "\n\n## End"),
-                       encoding="utf-8")
-        full = self.work / "notes/DUMMIES-archive.md"
-        full.write_text("---\ntype: Session Log\n---\n\n## Session entries\n\n" + "x" * page.ARCHIVE_SAFE_BYTES + "\n",
-                        encoding="utf-8")
-        saved = full.read_bytes()
-        result = self.page("trim", "--file", str(log), "--project", "demo", okknow=False)
-        self.assertEqual(0, result.returncode, result.stderr)
-        self.assertEqual(saved, full.read_bytes())
-        moved = page.Page((self.work / "notes/DUMMIES-archive-2.md").read_text(encoding="utf-8")).entries
-        self.assertEqual(entries[10:], [entry.text for entry in moved])
-
-    def test_a_local_active_archive_that_is_a_link_stops_trim_and_changes_no_file(self):
-        entries = self.seed_twenty_entries()
-        entries.append(entries[0].replace("Hand-made entry 20", "Hand-made entry 0"))
-        log = self.work / "notes/DUMMIES.md"
-        log.parent.mkdir()
-        text = self.page_file().read_text(encoding="utf-8")
-        log.write_text(text.replace("\n\n## End", "\n\n" + entries[-1] + "\n\n## End"), encoding="utf-8")
-        # The link target is outside the log directory and holds nine of the eleven overflow entries.
-        linked = self.work / "elsewhere/archive.md"
-        linked.parent.mkdir()
-        linked.write_text("---\ntype: Session Log\n---\n\n## Session entries\n\n" + "\n\n".join(entries[12:]) + "\n",
-                          encoding="utf-8")
-        (self.work / "notes/DUMMIES-archive-2.md").symlink_to(linked)
-        saved = (log.read_bytes(), linked.read_bytes())
-        result = self.page("trim", "--file", str(log), "--project", "demo", okknow=False)
-        self.assertNotEqual(0, result.returncode)
-        self.assertEqual(saved, (log.read_bytes(), linked.read_bytes()))
 
     def test_a_second_entry_of_the_same_session_is_refused(self):
         self.init()
         self.assertEqual(0, self.add("First result").returncode)
-        before, text = len(self.calls()), self.page_file().read_text(encoding="utf-8")
+        text = self.log_file().read_text(encoding="utf-8")
         refused = self.add("Second result", DUMMIES_NOW="2026-01-06T02:30:00+00:00")
         self.assertEqual(5, refused.returncode, refused.stdout)
         self.assertIn("this session has an entry already (Jan 5, 2026, 3:07 PM EST). Earlier entries stay as they are.",
                       refused.stderr)
         self.assertIn("add a new entry with --again", refused.stderr)
-        self.assertEqual([["read", "projects/demo/DUMMIES"]], self.calls()[before:])
-        self.assertEqual(text, self.page_file().read_text(encoding="utf-8"))
+        self.assertEqual(text, self.log_file().read_text(encoding="utf-8"))
         # A correction is a new entry. The earlier entry stays as it is.
         again = self.add("Correction: the push is done", "--again", DUMMIES_NOW="2026-01-06T02:30:00+00:00")
         self.assertEqual(0, again.returncode, again.stderr)
         self.assertEqual(2, len(self.entries()))
-        self.assertTrue(self.page_file().read_text(encoding="utf-8").endswith(text[text.index("\n### "):]))
+        self.assertTrue(self.log_file().read_text(encoding="utf-8").endswith(text[text.index("\n### "):]))
         # A later task of the same session that ends: one more entry with --again.
         later = self.add("Later work", "--again", DUMMIES_NOW="2026-01-07T02:30:00+00:00")
         self.assertEqual(0, later.returncode, later.stderr)
         self.assertEqual(3, len(self.entries()))
-        self.assertEqual(3, self.page_file().read_text(encoding="utf-8").count("| Session: session-a\n"))
-        # The same heading two times is refused also with --again: the heading is the mark of the next edit.
+        self.assertEqual(3, self.log_file().read_text(encoding="utf-8").count("| Session: session-a\n"))
+        # The same heading two times is refused also with --again: it would give two entries with one name.
         self.assertEqual(5, self.add("Later work", "--again", DUMMIES_NOW="2026-01-07T02:30:59+00:00").returncode)
 
     def test_add_needs_a_session_identifier(self):
         self.init()
-        before, text = len(self.calls()), self.page_file().read_text(encoding="utf-8")
+        text = self.log_file().read_text(encoding="utf-8")
         unknown = {"CLAUDE_CODE_SESSION_ID": None, "CLAUDECODE": "1"}
         # Two calls with no session identifier and with different summaries: each one stops, with --again too.
         for summary in ("First result", "Second result"):
@@ -1449,12 +1063,11 @@ class PageTests(Sandbox):
                                   "give it in each add of this session.", result.stderr)
         # The word that the script writes for no identifier is no identifier.
         self.assertEqual(2, self.add("First result", "--session", "unknown", **unknown).returncode)
-        self.assertEqual([], self.calls()[before:])
-        self.assertEqual(text, self.page_file().read_text(encoding="utf-8"))
+        self.assertEqual(text, self.log_file().read_text(encoding="utf-8"))
         # One new unique text of the agent is the identifier: the second add with it is the second entry.
         first = self.add("First result", "--session", "run 7f3a", **unknown)
         self.assertEqual(0, first.returncode, first.stderr)
-        self.assertIn("| Session: run-7f3a\n", self.page_file().read_text(encoding="utf-8"))
+        self.assertIn("| Session: run-7f3a\n", self.log_file().read_text(encoding="utf-8"))
         second = self.add("Second result", "--session", "run 7f3a", DUMMIES_NOW="2026-01-06T02:30:00+00:00", **unknown)
         self.assertEqual(5, second.returncode, second.stdout)
         self.assertIn("this session has an entry already (Jan 5, 2026, 3:07 PM EST).", second.stderr)
@@ -1462,12 +1075,10 @@ class PageTests(Sandbox):
                          **unknown)
         self.assertEqual(0, again.returncode, again.stderr)
         self.assertEqual(2, len(self.entries()))
-        # heading writes nothing, so it still prints the word for no identifier.
-        self.assertIn("| Session: unknown\n", self.page("heading", "--project", "demo", **unknown).stdout)
 
     def test_a_refused_body_writes_nothing(self):
         self.init()
-        before, text = len(self.calls()), self.page_file().read_text(encoding="utf-8")
+        text = self.log_file().read_text(encoding="utf-8")
         named_value = "to" + "ken = " + "a1b2c3d4e5f6g7h8i9j0k1"
         cases = (
             ("", "the body is empty"),
@@ -1500,8 +1111,7 @@ class PageTests(Sandbox):
                 self.assertEqual(2, result.returncode)
                 self.assertIn("--summary is the result of the session in 1 to 12 words", result.stderr)
         self.assertEqual(2, self.add("pass" + "word: " + "Zx9" * 8).returncode)
-        self.assertEqual([], self.calls()[before:])
-        self.assertEqual(text, self.page_file().read_text(encoding="utf-8"))
+        self.assertEqual(text, self.log_file().read_text(encoding="utf-8"))
         # A path with no digit after a word such as "secret" is no credential.
         self.assertEqual(0, self.add("A result", body=BODY + "\nSecret: scripts/host-values.deny holds the patterns.\n").returncode)
         # Text outside ASCII goes to the page and comes back as it is, in each locale.
@@ -1509,7 +1119,7 @@ class PageTests(Sandbox):
         added = self.add("An accent", body=accents, CLAUDE_CODE_SESSION_ID="session-b", LC_ALL="POSIX",
                          DUMMIES_NOW="2026-01-06T02:30:00+00:00")
         self.assertEqual(0, added.returncode, added.stderr)
-        self.assertIn("Clients of the caf\u00e9 \u2192 must read", self.page_file().read_text(encoding="utf-8"))
+        self.assertIn("Clients of the caf\u00e9 \u2192 must read", self.log_file().read_text(encoding="utf-8"))
         self.assertIn("caf\u00e9 \u2192", self.page("recent", "--project", "demo", LC_ALL="POSIX").stdout)
 
     def test_the_credential_guard_refuses_each_secret_form_and_accepts_normal_text(self):
@@ -1602,124 +1212,86 @@ class PageTests(Sandbox):
                 self.assertIsNone(page.credential(line))
         # The same through the command. A refusal names the line and the kind, and never the value.
         self.init()
-        before, text = len(self.calls()), self.page_file().read_text(encoding="utf-8")
+        text = self.log_file().read_text(encoding="utf-8")
         for kind, line in refused[:10]:
             with self.subTest(command=line[:24]):
                 result = self.add("A result", body=BODY + "\n" + line + "\n")
                 self.assertEqual(2, result.returncode, result.stdout)
-                self.assertEqual(f"page.py: refused: line 23 of the body looks like a credential ({kind}). "
-                                 "No credential in a page.\n", result.stderr)
+                self.assertTrue(result.stderr.startswith(
+                    f"page.py: refused: line 23 of the body looks like a credential ({kind}). No credential in the log.\n"),
+                    result.stderr)
                 self.assertEqual("", result.stdout)
-        self.assertEqual([], self.calls()[before:])
-        self.assertEqual(text, self.page_file().read_text(encoding="utf-8"))
+        self.assertEqual(text, self.log_file().read_text(encoding="utf-8"))
         # Normal text goes to the page, and check finds no credential in it.
         added = self.add("A result", body=BODY + "\n" + "\n\n".join(accepted) + "\n")
         self.assertEqual(0, added.returncode, added.stderr)
-        self.assertIn(f"{TOKEN}: {hex40}\n", self.page_file().read_text(encoding="utf-8"))
-        self.assertEqual("check: valid | projects/demo/DUMMIES | entries: 1 | zone: EST (UTC-05:00)\n",
+        self.assertIn(f"{TOKEN}: {hex40}\n", self.log_file().read_text(encoding="utf-8"))
+        self.assertEqual(f"check: valid | {LOG} | entries: 1 | zone: EST (UTC-05:00)\n",
                          self.page("check", "--project", "demo").stdout)
 
-    def test_a_write_that_is_not_proven_is_exit_9(self):
-        self.init()
-        self.assertEqual(0, self.add("First result").returncode)
-        lost = self.add("Second result", CLAUDE_CODE_SESSION_ID="session-b", FAKE_OK_MODE="edit-lost")
-        self.assertEqual(9, lost.returncode, lost.stdout)
-        self.assertIn("the write to projects/demo/DUMMIES is not proven: the new entry is on the page 0 times.", lost.stderr)
-        self.assertEqual("", lost.stdout)
-        damaged = self.add("Third result", CLAUDE_CODE_SESSION_ID="session-c", FAKE_OK_MODE="edit-damages",
-                           DUMMIES_NOW="2026-01-06T02:30:00+00:00")
-        self.assertEqual(9, damaged.returncode, damaged.stdout)
-        self.assertIn("an older entry changed (Jan 5, 2026, 3:07 PM EST)", damaged.stderr)
-        self.assertIn("Read the page and its history.", damaged.stderr)
-        # The new entry is on the page one time and each older entry is unchanged, but the new entry is below.
-        below = self.add("Fourth result", CLAUDE_CODE_SESSION_ID="session-d", FAKE_OK_MODE="edit-below",
-                         DUMMIES_NOW="2026-01-07T02:30:00+00:00")
-        self.assertEqual(9, below.returncode, below.stdout)
-        self.assertEqual("page.py: the write to projects/demo/DUMMIES is not proven: the new entry is not above the "
-                         "older entries. Read the page and its history.\n", below.stderr)
-        self.assertEqual("", below.stdout)
-        self.assertTrue(self.entries()[-1].endswith("| Fourth result"))
-
-    def test_an_entry_of_another_writer_at_the_same_time_is_named(self):
-        self.init()
-        self.assertEqual(0, self.add("First result").returncode)
-        result = self.add("Second result", CLAUDE_CODE_SESSION_ID="session-b", FAKE_OK_MODE="edit-other-writer",
-                          DUMMIES_NOW="2026-01-06T02:30:00+00:00")
-        self.assertEqual(0, result.returncode, result.stderr)
-        self.assertTrue(result.stdout.endswith("| older entries unchanged: 1 | new entries of other writers: 1\n"), result.stdout)
-        self.assertEqual(3, len(self.entries()))
-        # The entry of the other writer is above the new entry. It has an older time, so check names the order.
-        self.assertTrue(self.entries()[0].endswith("| Entry of another writer"))
-        self.assertTrue(self.entries()[1].endswith("| Second result"))
-        check = self.page("check", "--project", "demo")
-        self.assertEqual(8, check.returncode, check.stdout)
-        self.assertEqual("finding: newest_first: entry 2: the entry is newer than the entry above it\n", check.stdout)
-        # A later add still works on that page.
-        third = self.add("Third result", CLAUDE_CODE_SESSION_ID="session-c", DUMMIES_NOW="2026-01-07T02:30:00+00:00")
-        self.assertEqual(0, third.returncode, third.stderr)
-        self.assertTrue(third.stdout.endswith("| older entries unchanged: 3\n"), third.stdout)
-
-    @slow
-    def test_add_makes_the_page_when_it_is_absent(self):
-        ask = self.add("First result")
-        self.assertEqual(7, ask.returncode)
-        self.assertFalse(self.page_file().exists())
-        self.init("other", "IST (UTC+05:30)")
-        made = self.add("First result")
-        self.assertEqual(["created: projects/demo/DUMMIES | zone: IST (UTC+05:30) (from projects/other/DUMMIES) | "
-                          "handoffs: none",
-                          "added: projects/demo/DUMMIES | Jan 6, 2026, 1:37 AM IST | Agent: Claude Code | "
-                          "Model: example/model (argument) | older entries unchanged: 0"], made.stdout.splitlines())
-        self.assertEqual(0, self.page("check", "--project", "demo").returncode)
-        # The zone argument of add is for a new page only.
-        self.assertEqual(0, self.page("add", "--project", "third", "--summary", "S", "--zone", "UTC", stdin=BODY).returncode)
-        self.assertEqual(["### Jan 5, 2026, 8:07 PM UTC | Agent: Claude Code | Model: unknown | S"],
-                         self.entries("projects/third/DUMMIES"))
-
     def test_add_works_on_a_hand_made_page(self):
-        self.page_file().parent.mkdir(parents=True)
-        self.page_file().write_text(HAND_MADE, encoding="utf-8")
-        self.assertEqual("check: valid | projects/demo/DUMMIES | entries: 1 | zone: EST (UTC-05:00)\n",
+        self.log_file().parent.mkdir(parents=True)
+        self.log_file().write_text(HAND_MADE, encoding="utf-8")
+        self.assertEqual(f"check: valid | {LOG} | entries: 1 | zone: EST (UTC-05:00)\n",
                          self.page("check", "--project", "demo").stdout)
         result = self.add("Second session")
         self.assertEqual(0, result.returncode, result.stderr)
         # The entry of the hand-made page has the labels of the old form. The read-back proof holds for it.
         self.assertTrue(result.stdout.endswith("| older entries unchanged: 1\n"), result.stdout)
-        text = self.page_file().read_text(encoding="utf-8")
+        text = self.log_file().read_text(encoding="utf-8")
         head = HAND_MADE[:HAND_MADE.index("### Jan 4")]
         self.assertTrue(text.startswith(head + "### Jan 5, 2026, 3:07 PM EST | Agent: Claude Code |"), text[:900])
         self.assertTrue(text.endswith(HAND_MADE[HAND_MADE.index("### Jan 4"):]))
         # A page with an entry in the new form above an entry in the old form is valid.
-        self.assertEqual("check: valid | projects/demo/DUMMIES | entries: 2 | zone: EST (UTC-05:00)\n",
+        self.assertEqual(f"check: valid | {LOG} | entries: 2 | zone: EST (UTC-05:00)\n",
                          self.page("check", "--project", "demo").stdout)
         # The summary input of an older entry in the old form: its two lines `Relevance` and `Next`.
         lines = self.page("recent", "--project", "demo").stdout.splitlines()
         older = lines.index("### Jan 4, 2026, 10:44 PM EST | Agent: Pi | Model: router/alias | First hand-made entry")
         self.assertEqual(["**Relevance:** THE FIRST ENTRY HAS NO RECORD LINE.",
                           "**Next:** Add the next entry with the script."], lines[older + 1:])
-        # With no entry and no mark line, the edit names which of the two heading texts is the heading.
-        self.page_file().write_text(HAND_MADE[:HAND_MADE.index("### Jan 4")], encoding="utf-8")
+        # With no entry and no mark line, the entry goes below the heading, not below the text that names the heading.
+        self.log_file().write_text(HAND_MADE[:HAND_MADE.index("### Jan 4")], encoding="utf-8")
         self.assertEqual(0, self.add("First session").returncode)
-        log = [json.loads(line) for line in (self.ok / "calls.log").read_text(encoding="utf-8").splitlines()]
-        request = [json.loads(item["stdin"]) for item in log if item["argv"][:2] == ["call", "edit"]][-1]
-        self.assertEqual(("## Session entries", 2), (request["document"]["find"], request["document"]["occurrence"]))
-        text = self.page_file().read_text(encoding="utf-8")
+        text = self.log_file().read_text(encoding="utf-8")
         self.assertIn("immediately below `## Session entries`, above older entries.", text)
         self.assertIn("\n## Session entries\n\n### Jan 5, 2026, 3:07 PM EST |", text)
         self.assertEqual(0, self.page("check", "--project", "demo").returncode)
 
     def test_a_page_that_does_not_follow_the_contract_gets_no_entry(self):
-        self.page_file().parent.mkdir(parents=True)
+        self.log_file().parent.mkdir(parents=True)
         for text, message in ((HAND_MADE.replace("## Session entries\n\n###", "## Entries\n\n###"), "has 0 lines"),
                               (HAND_MADE + "\n## Session entries\n", "has 2 lines"),
                               (HAND_MADE.replace("timezone: EST (UTC-05:00)\n", ""), "has no valid `timezone` field")):
             with self.subTest(message=message):
-                self.page_file().write_text(text, encoding="utf-8")
+                self.log_file().write_text(text, encoding="utf-8")
                 result = self.add("A result")
                 self.assertEqual(8, result.returncode, result.stdout)
                 self.assertIn(message, result.stderr)
-                self.assertEqual(text, self.page_file().read_text(encoding="utf-8"))
-        self.assertNotIn(["call", "edit", "-"], self.calls())
+                self.assertEqual(text, self.log_file().read_text(encoding="utf-8"))
+
+    def test_a_read_error_after_the_write_is_not_exit_3(self):
+        # Defect: exit 3 says that nothing is written, so an agent adds the entry a second time.
+        self.init()
+        page = load_module(PAGE, "dummies_page_read_error")
+        read, replace, written = page.Log.read, os.replace, []
+
+        def failing(log):
+            if written:
+                raise page.Stop(3, "a read error")
+            return read(log)
+
+        def replaced(*paths):
+            replace(*paths)
+            written.append(paths)
+
+        arguments = ["add", "--project", "demo", "--harness", "pi", "--session", "a", "--summary", "S"]
+        with mock.patch.dict(os.environ, self.env(), clear=True), contextlib.chdir(self.work), \
+                contextlib.redirect_stdout(TextCapture()), contextlib.redirect_stderr(TextCapture()), \
+                mock.patch.object(sys, "stdin", io.TextIOWrapper(io.BytesIO(BODY.encode()))), \
+                mock.patch.object(page.Log, "read", failing), mock.patch.object(os, "replace", replaced):
+            self.assertEqual(9, page.main(arguments))
+        self.assertEqual(1, len(self.entries()))
 
     # --- recent and check ---
 
@@ -1727,14 +1299,14 @@ class PageTests(Sandbox):
     def test_recent_prints_only_the_summary_input(self):
         self.assertEqual(6, self.page("recent", "--project", "demo").returncode)
         self.init()
-        self.assertIn("The page has no entry.", self.page("recent", "--project", "demo").stdout)
+        self.assertIn("The log has no entry.", self.page("recent", "--project", "demo").stdout)
         for number, session in enumerate(("a", "b", "c", "d"), 1):
             self.assertEqual(0, self.add(f"Result {number}", CLAUDE_CODE_SESSION_ID=session,
                                          DUMMIES_NOW=f"2026-01-0{number}T20:07:30+00:00").returncode)
         result = self.page("recent", "--project", "demo")
         lines = result.stdout.splitlines()
-        self.assertEqual(["page: projects/demo/DUMMIES | zone: EST (UTC-05:00) | entries: 4",
-                          "The page gives the last checked state, not a live status. Check a fact that can change "
+        self.assertEqual([f"log: {LOG} | zone: EST (UTC-05:00) | entries: 4",
+                          "The log gives the last checked state, not a live status. Check a fact that can change "
                           "before you act on it.", "",
                           "### Jan 4, 2026, 3:07 PM EST | Agent: Claude Code | Model: example/model | Result 4"], lines[:4])
         # The newest entry is whole. An older entry gives its heading and three lines.
@@ -1746,18 +1318,17 @@ class PageTests(Sandbox):
                           "**Next:** Push `local-dev` after the approval of the user.", "",
                           "### Jan 2, 2026, 3:07 PM EST | Agent: Claude Code | Model: example/model | Result 2"],
                          lines[older + 1:older + 6])
-        self.assertEqual("[older entries on the page: 1]", lines[-1])
+        self.assertEqual("[older entries in the log: 1]", lines[-1])
         self.assertNotIn("Result 1", result.stdout)
         self.assertNotIn("Update contract", result.stdout)
-        self.assertLess(len(result.stdout), len(self.page_file().read_text(encoding="utf-8")) / 2)
+        self.assertLess(len(result.stdout), len(self.log_file().read_text(encoding="utf-8")) / 2)
         short = self.page("recent", "--project", "demo", "--entries", "1", "--lines", "5").stdout.splitlines()
-        self.assertEqual(["[more lines of this entry on the page: 23]", "", "[older entries on the page: 3]"], short[-3:])
-        self.assertEqual([["read", "projects/demo/DUMMIES"]], self.calls()[-1:])
+        self.assertEqual(["[more lines of this entry in the log: 23]", "", "[older entries in the log: 3]"], short[-3:])
 
     @slow
     def test_check_names_each_rule_that_a_page_breaks(self):
         self.assertEqual(6, self.page("check", "--project", "demo").returncode)
-        self.page_file().parent.mkdir(parents=True)
+        self.log_file().parent.mkdir(parents=True)
         second = HAND_MADE + textwrap.dedent("""\
 
             ### Jan 3, 2026, 9:00 AM EST | Agent: Claude Code | Model: unknown | An older entry
@@ -1772,8 +1343,8 @@ class PageTests(Sandbox):
 
             **Next:** N.
             """)
-        self.page_file().write_text(second, encoding="utf-8")
-        self.assertEqual("check: valid | projects/demo/DUMMIES | entries: 2 | zone: EST (UTC-05:00)\n",
+        self.log_file().write_text(second, encoding="utf-8")
+        self.assertEqual(f"check: valid | {LOG} | entries: 2 | zone: EST (UTC-05:00)\n",
                          self.page("check", "--project", "demo").stdout)
         # The same page with an entry in the new form above the two entries in the old form.
         third = second.replace("## Session entries\n\n", "## Session entries\n\n" + textwrap.dedent("""\
@@ -1795,8 +1366,8 @@ class PageTests(Sandbox):
 
             """))
         self.assertEqual(1, third.count("An entry in the new form"))
-        self.page_file().write_text(third, encoding="utf-8")
-        self.assertEqual("check: valid | projects/demo/DUMMIES | entries: 3 | zone: EST (UTC-05:00)\n",
+        self.log_file().write_text(third, encoding="utf-8")
+        self.assertEqual(f"check: valid | {LOG} | entries: 3 | zone: EST (UTC-05:00)\n",
                          self.page("check", "--project", "demo").stdout)
         planted = (
             ("frontmatter", second[second.index("# Example"):]),
@@ -1826,7 +1397,7 @@ class PageTests(Sandbox):
         )
         for rule, text in planted:
             with self.subTest(rule=rule):
-                self.page_file().write_text(text, encoding="utf-8")
+                self.log_file().write_text(text, encoding="utf-8")
                 result = self.page("check", "--project", "demo")
                 self.assertEqual(8, result.returncode, result.stdout)
                 self.assertEqual([rule], [line.split(": ")[1] for line in result.stdout.splitlines()], result.stdout)
@@ -1834,97 +1405,20 @@ class PageTests(Sandbox):
                     # The finding names the two forms that the check accepts.
                     self.assertIn(": the labels are not Important, Open, Next, Goal in this order, and not Goal, "
                                   "Executed, Relevance, Effects, Next of the old form\n", result.stdout)
-                self.assertIn("check: 1 findings in projects/demo/DUMMIES", result.stderr)
+                self.assertIn(f"check: 1 findings in {LOG}", result.stderr)
                 self.assertNotIn("q7w8e9r0t1y2u3i4o5p6", result.stdout + result.stderr)
-        self.assertFalse([call for call in self.calls() if call[0] != "read"])
 
-    # --- names, a local file, and the source of the scripts ---
+    # --- the switch and the source of the scripts ---
 
-    @slow
-    def test_page_name_of_the_project(self):
-        self.init()
-        before = len(self.calls())
-        demo = ("--project", "demo")
-        # A name that starts with `-` is an option for the okknow command: the script refuses it.
-        for args, message in ((("--project", "Demo"), "the project is a slug"), (("--project", "../x"), "the project is a slug"),
-                              (("--project=-x",), "the project is a slug"), (("--project=--yes",), "the project is a slug"),
-                              ((*demo, "--page", "projects/../x"), "the page name is not valid"),
-                              ((*demo, "--page", "a b"), "the page name is not valid"),
-                              ((*demo, "--page=--yes"), "the page name is not valid"),
-                              ((*demo, "--page=-h"), "the page name is not valid"),
-                              ((*demo, "--page=/-x/DUMMIES"), "the page name is not valid")):
-            for command in (("check",), ("add", "--summary", "S")):
-                with self.subTest(args=args, command=command[0]):
-                    result = self.page(*command, *args, stdin=BODY)
-                    self.assertEqual(2, result.returncode, result.stdout)
-                    self.assertIn(message, result.stderr)
-        self.assertEqual([], self.calls()[before:])
-        self.assertEqual(["projects/demo/DUMMIES.md"],
-                         sorted(found.relative_to(self.ok / "pages").as_posix() for found in (self.ok / "pages").rglob("*.md")))
-        self.assertEqual(0, self.page("check", *demo, "--page", "/projects/demo/DUMMIES.md").returncode)
-        # A `-` inside a name is a normal character.
-        self.assertEqual(6, self.page("check", "--project", "demo-2", "--page", "projects/demo-2/-notes-/DUMMIES").returncode)
-        # The directory of a call is not in a Git repository: its name is no project. Each command asks for the project.
-        before = len(self.calls())
-        for args in (("heading",), ("init", "--zone", "UTC"), ("add", "--summary", "S"), ("recent",), ("check",),
-                     ("check", "--page", "projects/demo/DUMMIES"), ("recent", "--file", str(self.work / "log.md"))):
-            with self.subTest(command=args):
-                result = self.page(*args, stdin=BODY)
-                self.assertEqual(2, result.returncode, result.stdout)
-                self.assertEqual("page.py: the project is not known: the current directory is not in a Git repository, "
-                                 "or the git command is absent. Add --project <slug>.\n", result.stderr)
-                self.assertEqual("", result.stdout)
-        self.assertEqual([], self.calls()[before:])
-        self.assertFalse((self.ok / "pages/projects" / self.work.name.lower()).exists())
-        if not shutil.which("git"):
-            self.skipTest("no git command")
-        # With no project argument, the name of the repository directory is the project, also in a worktree.
-        repository = self.work / "My Repo.v2"
-        repository.mkdir()
-        git = lambda *args: subprocess.run(["git", *args], cwd=repository, capture_output=True, text=True, check=True,  # noqa: E731
-                                           env={"PATH": os.environ["PATH"], "HOME": str(self.home),
-                                                "GIT_CONFIG_NOSYSTEM": "1", "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.invalid",
-                                                "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@example.invalid"})
-        git("init", "-q")
-        git("commit", "-q", "--allow-empty", "-m", "first")
-        git("worktree", "add", "-q", str(self.work / "tree-of-a-task"))
-        for cwd in (repository, self.work / "tree-of-a-task"):
-            with self.subTest(cwd=cwd.name):
-                result = subprocess.run([sys.executable, str(PAGE), "check"], capture_output=True, text=True, cwd=cwd,
-                                        env=self.env(CLAUDECODE="1"))
-                self.assertEqual(6, result.returncode)
-                self.assertIn("the page is absent: projects/my-repo-v2/DUMMIES.", result.stderr)
-
-    def test_with_the_log_off_add_runs_no_okknow_command_and_writes_nothing(self):
+    def test_with_the_log_off_add_writes_nothing(self):
         config = str(self.work / "config")
         self.assertEqual(0, self.run_script(STATE, "log", "off", XDG_CONFIG_HOME=config).returncode)
         result = self.add("First result", XDG_CONFIG_HOME=config)
         self.assertEqual(0, result.returncode, result.stderr)
-        self.assertEqual([], self.calls())
-        self.assertEqual([], list((self.ok / "pages").rglob("*")))
+        self.assertEqual("log: off, no entry\n", result.stdout)
+        self.assertEqual([], list(self.work.rglob("DUMMIES.md")))
 
-    def test_a_local_file_that_the_user_named_needs_no_okknow(self):
-        log = self.work / "notes/DUMMIES.md"
-        log.parent.mkdir()
-        file = ("--file", str(log), "--project", "demo")
-        self.assertEqual(7, self.page("init", *file, okknow=False).returncode)
-        made = self.page("init", *file, "--zone", "UTC", okknow=False)
-        self.assertEqual(0, made.returncode, made.stderr)
-        self.assertIn("| zone: UTC (UTC+00:00) (from the argument) | handoffs: none", made.stdout)
-        added = self.page("add", *file, "--summary", "First result", stdin=BODY, okknow=False)
-        self.assertEqual(0, added.returncode, added.stderr)
-        self.assertEqual(5, self.page("add", *file, "--summary", "Second", stdin=BODY, okknow=False).returncode)
-        second = self.page("add", *file, "--summary", "Second", stdin=BODY, okknow=False, CLAUDE_CODE_SESSION_ID="session-b",
-                           DUMMIES_NOW="2026-01-06T02:30:00+00:00")
-        self.assertTrue(second.stdout.endswith("| older entries unchanged: 1\n"), second.stdout + second.stderr)
-        text = log.read_text(encoding="utf-8")
-        self.assertLess(text.index("| Second"), text.index("| First result"))
-        self.assertIn("check: valid |", self.page("check", *file, okknow=False).stdout)
-        self.assertIn("| entries: 2", self.page("recent", *file, okknow=False).stdout)
-        self.assertEqual([], self.calls())
-        self.assertEqual([log], sorted(self.work.rglob("*.md")))
-
-    def test_scripts_use_the_standard_library_and_no_path_around_okknow(self):
+    def test_scripts_use_the_standard_library_and_no_network(self):
         allowed = set(sys.stdlib_module_names) | {"dummies_lib"}
         for script in sorted((SKILL / "scripts").glob("*.py")):
             source = script.read_text(encoding="utf-8")
@@ -1936,25 +1430,8 @@ class PageTests(Sandbox):
                     elif isinstance(node, ast.ImportFrom):
                         modules.add((node.module or "").split(".")[0])
                 self.assertLessEqual(modules, allowed)
-                # No network module, no credential variable, no data directory and no loopback port.
                 self.assertFalse(modules & {"urllib", "http", "socket", "ssl", "requests"})
-                for word in ("OPENKNOWLEDGE_", "auth-header", "docker", "127.0.0.1", "localhost", "4317"):
-                    self.assertNotIn(word, source)
         self.assertEqual({"dummies_lib.py", "page.py", "state.py"}, {path.name for path in (SKILL / "scripts").glob("*.py")})
-
-    def test_usage_text_names_the_clock_variable_of_the_tests(self):
-        usage = PAGE.read_text(encoding="utf-8").split('"""')[1]
-        self.assertIn("The variable DUMMIES_NOW (an ISO time) replaces the clock. It is for tests only:\n"
-                      "when it is set, each heading has that time and not the time of the write.", usage)
-        shown = self.page("--help")
-        self.assertEqual(0, shown.returncode, shown.stderr)
-        self.assertIn("The variable DUMMIES_NOW (an ISO time) replaces the clock. It is for tests only.",
-                      " ".join(shown.stdout.split()))
-        # Without the variable the heading has the time of the clock.
-        self.init()
-        clock = self.page("heading", "--project", "demo", DUMMIES_NOW="")
-        self.assertEqual(0, clock.returncode, clock.stderr)
-        self.assertNotIn("Jan 5, 2026, 3:07 PM EST", clock.stdout)
 
     def test_heading_and_capitals_rules_of_the_module(self):
         page = load_module(PAGE, "dummies_page")
@@ -1962,12 +1439,150 @@ class PageTests(Sandbox):
         for heading in ("### Oct 9, 2026, 10:44 PM EST | Agent: Pi | A summary", "## Oct 9, 2026, 10:44 PM EST | Agent: Pi | Model: m | S",
                         "### October 9, 2026, 10:44 PM EST | Agent: Pi | Model: m | S", "### Oct 9, 2026, 22:44 EST | Agent: Pi | Model: m | S"):
             self.assertIsNone(page.HEADING.fullmatch(heading), heading)
+        # Midnight and noon in the zone of the log, and a day that changes with the zone.
+        for time, expected in (("2026-03-01T05:00:00+00:00", "### Mar 1, 2026, 12:00 AM EST |"),
+                               ("2026-03-01T17:05:00+00:00", "### Mar 1, 2026, 12:05 PM EST |"),
+                               ("2026-01-01T03:59:59+00:00", "### Dec 31, 2025, 10:59 PM EST |"),
+                               ("2026-07-04T13:09:00+02:00", "### Jul 4, 2026, 6:09 AM EST |")):
+            moment = page.datetime.datetime.fromisoformat(time).astimezone(page.parse_zone(EST)[1])
+            self.assertTrue(page.heading_text(moment, "EST", "Pi", "m", "S").startswith(expected))
         for text, expected in (("THE DEPLOY FAILED.", True), ("8 OF THE 10 ARE HIGH", True), ("Use HTTP GET here.", False),
                                ("The API and the MCP server", False), ("v2 IS LIVE NOW", True), ("ONE", False)):
             self.assertEqual(expected, page.capitals(text), text)
-        self.assertEqual(("IST", "IST (UTC+05:30)"), (page.parse_zone("IST (UTC+05:30)")[0], page.parse_zone("IST (UTC+05:30)")[2]))
-        self.assertEqual("UTC (UTC+00:00)", page.parse_zone("utc")[2])
+        utc, delta = page.datetime.timezone, page.datetime.timedelta
+        self.assertEqual(("IST", utc(delta(hours=5, minutes=30))), page.parse_zone("IST (UTC+05:30)"))
+        self.assertEqual(("UTC", utc(delta(0))), page.parse_zone("utc"))
         self.assertIsNone(page.parse_zone("EST"))
+
+
+@unittest.skipUnless(shutil.which("git"), "no git command")
+class RepositoryLogTests(Sandbox):
+    """The log of a repository: one file in the main checkout that never gets into a commit."""
+
+    def setUp(self):
+        super().setUp()
+        self.root, self.tree = self.work / "My Repo", self.work / "tree"
+        self.root.mkdir()
+        self.log, self.exclude = self.root / ".local/DUMMIES.md", self.root / ".git/info/exclude"
+        self.git("init", "-q")
+        self.git("commit", "-q", "--allow-empty", "-m", "first")
+
+    def git(self, *args, cwd=None):
+        names = {f"GIT_{who}_{what}": "t@example.invalid" for who in ("AUTHOR", "COMMITTER") for what in ("NAME", "EMAIL")}
+        return subprocess.run(["git", *args], cwd=cwd or self.root, capture_output=True, text=True, check=True,
+                              env=self.env(**names)).stdout
+
+    def start(self, summary, session, cwd=None, *options):
+        return subprocess.Popen([sys.executable, str(PAGE), "add", "--harness", "pi", "--summary", summary, "--session",
+                                 session, *options], cwd=cwd or self.root, env=self.env(), text=True,
+                                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+
+    def add(self, summary, session, cwd=None, *options):
+        process = self.start(summary, session, cwd, *options)
+        out, err = process.communicate(BODY)
+        return subprocess.CompletedProcess([], process.returncode, out, err)
+
+    def entries(self):
+        return load_module(PAGE, "dummies_page_repository").Page(self.log.read_text(encoding="utf-8")).entries
+
+    def test_a_worktree_writes_into_the_main_checkout_and_git_never_shows_the_log(self):
+        # Defects: a log for each worktree is lost with it, `git add` takes the log, and an exclude rule that is too
+        # wide hides other files of the user.
+        self.git("worktree", "add", "-q", str(self.tree))
+        (self.root / ".local").mkdir()
+        (self.root / ".local/other.md").write_text("x", encoding="utf-8")
+        with self.exclude.open("a", encoding="utf-8") as handle:
+            handle.write("/of-the-user")
+        first = self.add("First", "a")
+        self.assertEqual(0, first.returncode, first.stderr)
+        self.assertIn(str(self.log), first.stdout)
+        [entry] = self.entries()
+        second = self.add("Second", "b", self.tree)
+        self.assertEqual(0, second.returncode, second.stderr)
+        self.assertEqual([self.log], list(self.work.rglob("DUMMIES.md")))
+        self.assertEqual(["Second", "First"], [one.match["summary"] for one in self.entries()])
+        self.assertEqual(entry.text, self.entries()[1].text)
+        self.git("check-ignore", "-q", ".local/DUMMIES.md")
+        self.git("check-ignore", "-q", "of-the-user")
+        self.assertEqual("?? .local/other.md\n", self.git("status", "--porcelain", "-uall"))
+        self.assertEqual("", self.git("status", "--porcelain", "-uall", cwd=self.tree))
+        self.assertEqual(0o600, self.log.stat().st_mode & 0o777)
+
+    def test_a_branch_without_the_ignore_rule_does_not_show_the_log(self):
+        # Defect: the branch at the first write ignores .local/, so no line was added, and the next branch shows the log.
+        self.git("branch", "other")
+        (self.root / ".gitignore").write_text(".local/\n", encoding="utf-8")
+        self.git("add", ".gitignore")
+        self.git("commit", "-q", "-m", "ignore")
+        for session in ("a", "b"):
+            result = self.add(f"Work {session}", session)
+            self.assertEqual(0, result.returncode, result.stderr)
+        self.git("checkout", "-q", "other")
+        self.git("add", "-A")
+        self.assertTrue(self.log.is_file())
+        self.assertEqual("", self.git("status", "--porcelain", "-uall"))
+
+    def test_a_log_that_git_can_commit_stops_the_write(self):
+        # Defect: the log gets into a commit. A tracked file, and a `.gitignore` rule that is stronger than the exclude.
+        self.log.parent.mkdir()
+        self.log.write_text(HAND_MADE, encoding="utf-8")
+        self.git("add", "-f", ".local/DUMMIES.md")
+        before = self.exclude.read_bytes()
+        result = self.add("S", "a")
+        self.assertEqual((3, ""), (result.returncode, result.stdout))
+        self.assertEqual(HAND_MADE, self.log.read_text(encoding="utf-8"))
+        self.git("rm", "-q", "--cached", ".local/DUMMIES.md")
+        (self.root / ".gitignore").write_text("!.local/DUMMIES.md\n", encoding="utf-8")
+        result = self.add("S", "a")
+        self.assertEqual((3, ""), (result.returncode, result.stdout))
+        self.assertEqual((HAND_MADE, before), (self.log.read_text(encoding="utf-8"), self.exclude.read_bytes()))
+
+    def test_a_local_directory_with_its_own_repository_stops_the_write(self):
+        # Defect: the main checkout ignores the log, and a commit of the repository in `.local` takes it.
+        self.log.parent.mkdir()
+        self.git("init", "-q", cwd=self.log.parent)
+        before = self.exclude.read_bytes()
+        self.assertEqual(3, self.add("S", "a").returncode)
+        self.assertEqual((False, before), (self.log.exists(), self.exclude.read_bytes()))
+
+    def test_a_git_directory_at_another_place(self):
+        # Defect: the log goes beside the Git directory, or a worktree gets a log of its own.
+        main, other = self.work / "main", self.work / "other"
+        other.mkdir()
+        for name in (".git", "store"):
+            with self.subTest(name=name):
+                self.git("init", "-q", "--separate-git-dir", str(other / name), str(main / name))
+                result = self.add("S", "a", main / name)
+                self.assertEqual(0, result.returncode, result.stderr)
+                self.assertTrue((main / name / ".local/DUMMIES.md").is_file())
+        self.git("commit", "-q", "--allow-empty", "-m", "first", cwd=main / "store")
+        self.git("worktree", "add", "-q", str(self.tree), cwd=main / "store")
+        # With --project the worktree must not count as a place outside a repository.
+        for options in ((), ("--project", "demo")):
+            with self.subTest(options=options):
+                self.assertEqual(2, self.add("S", "b", self.tree, *options).returncode)
+                self.assertFalse(self.log_file().exists())
+        self.assertEqual(2, len(list(self.work.rglob("DUMMIES.md"))))
+
+    def test_a_link_stops_the_write(self):
+        # Defect: the entry goes through a link into a file outside the log.
+        other = self.work / "other.md"
+        other.write_text(HAND_MADE, encoding="utf-8")
+        self.log.parent.mkdir()
+        self.log.symlink_to(other)
+        self.assertEqual(3, self.add("S", "a").returncode)
+        self.assertEqual(HAND_MADE, other.read_text(encoding="utf-8"))
+
+    def test_sessions_that_add_at_the_same_time_lose_no_entry(self):
+        # Defect: two sessions read the same text, and the second write removes the entry of the first one.
+        running = [self.start(f"Result {number}", f"s{number}") for number in range(6)]
+        for process in running:
+            process.stdin.write(BODY)
+            process.stdin.flush()
+        for process in running:
+            err = process.communicate()[1]
+            self.assertEqual(0, process.returncode, err)
+        self.assertEqual({f"Result {number}" for number in range(6)}, {one.match["summary"] for one in self.entries()})
 
 
 if __name__ == "__main__":

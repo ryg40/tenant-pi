@@ -193,7 +193,8 @@ DUMMIES_SKILL = KIT / "packages" / "tenantext" / "skills" / "coordinator-skills"
 # The command-line scripts of the herdr skill that an agent pane runs. A rule command(<prefix>) of agy matches the
 # words of the command literally, so each script needs its own rule; a folder rule would not match.
 HERDR_SCRIPTS = ("init.py", "panes.py", "spawn.py", "ask.py", "last-reply.py", "close.py", "handoff.py",
-                 "resources.py", "watch.py", "delegate.py", "free_review.py", "duty.py")
+                 "resources.py", "watch.py", "delegate.py", "free_review.py", "duty.py", "state_card.py",
+                 "permissions.py", "open_sessions.py")
 # The commands of the dummies skill that an agent pane runs outside the sandbox. The state check gets the word status
 # in its rule, so the words on, off, log and format of state.py, which change the state file, keep the normal approval.
 DUMMIES_COMMANDS = ("page.py", "state.py status")
@@ -204,7 +205,10 @@ DUMMIES_COMMANDS = ("page.py", "state.py status")
 # normal approval of agy (spawn.py imports it, no command).
 # model_table.py changes the active account of the model table, which only the owner changes: in an agy pane it keeps
 # the normal approval of agy (spawn.py imports it, no command).
-HERDR_NOT_PANE = ("role_set.py", "auto_approve.py", "agy_skip.py", "model_table.py")
+# place.py (herdr-place) runs the free_check command of the local setting, so it keeps the normal approval of agy.
+# move.py ends the agent of another pane, so it keeps the normal approval of agy.
+# session_usage.py is the program of a timer (SESSION-USAGE.md of the skill); an agent pane does not run it.
+HERDR_NOT_PANE = ("role_set.py", "auto_approve.py", "agy_skip.py", "model_table.py", "place.py", "session_usage.py", "move.py")
 # The agy command skills of packages/agy/skills/ that belong to the herdr skill.
 HERDR_COMMAND_SKILLS = ("handoff_coordinator", "spawn_agent", "free-review", "carried-goal")
 # The agy command skills of packages/agy/skills/ of the core of the component: /plain, /ops-footer and /bash-mode. apply links them
@@ -229,10 +233,20 @@ AGENT_MAIL_RULE = KIT / "packages" / "agent-mail" / "agy-rules" / "agent-mail.md
 # of install.sh by its full path, so it does not depend on ~/.local/bin in PATH (sandbox_groups adds the home).
 AGENT_MAIL_COPY = Path(".local", "share", "tenant-pi", "agent-mail", "agent_mail.py")
 SANDBOX_SKILLS = ("herdr", "dummies", "okknow", "heliumpublic", "memory-search", "agent-mail")
-PLUGIN_CACHE = Path(".claude", "plugins", "cache", "openviking", "openviking-memory")
-PROXY = Path("servers", "mcp-proxy.mjs")
+CLAUDE_PLUGINS = Path(".claude", "plugins")
+PLUGIN_CACHE = CLAUDE_PLUGINS / "cache" / "openviking" / "openviking-memory"
+OV_MARKETPLACE = "openviking"
+OV_PLUGIN_NAME = "openviking-memory"
+OV_PLUGIN_ID = OV_PLUGIN_NAME + "@" + OV_MARKETPLACE
+PLUGIN_MODULE_DIRS = (Path("lib"), Path("scripts", "shared"))
 # The hook loader needs one complete module set. The pending queue is optional.
-OV_MODULES = ("agent-hook-runtime.mjs", "session-model.mjs", "capture-utils.mjs", "input-filters.mjs")
+REQUIRED_PLUGIN_MODULES = (
+    "agent-hook-runtime.mjs",
+    "session-model.mjs",
+    "capture-utils.mjs",
+    "input-filters.mjs",
+)
+PROXY = Path("servers", "mcp-proxy.mjs")
 # The OpenViking hooks: (event, file, timeout in seconds).
 OV_HOOKS = (("SessionStart", "openviking-session-start.mjs", 20),
             ("PreInvocation", "openviking-prompt-recall.mjs", 20),
@@ -345,7 +359,8 @@ def kit_hooks_key():
                         "hooks": hook_entry(PACKAGE / "hooks" / "pre-tool-use.mjs", 10)},
                        {"matcher": BASH_MODE_MATCHER,
                         "hooks": hook_entry(PACKAGE / "hooks" / "bash-mode.mjs", 10)}],
-        "SessionStart": hook_entry(PACKAGE / "hooks" / "travelr-job.mjs", 10),
+        "SessionStart": [*hook_entry(PACKAGE / "hooks" / "travelr-job.mjs", 10),
+                         *hook_entry(PACKAGE / "hooks" / "coordinator-start.mjs", 5)],
         "PreInvocation": hook_entry(PACKAGE / "hooks" / "duty-word.mjs", 5),
         "Stop": hook_entry(PACKAGE / "hooks" / "goal-carry.mjs", 15),
     }
@@ -441,25 +456,138 @@ def compare_versions(a, b):
     return (a > b) - (a < b)
 
 
-def plugin_root(home):
-    """The OpenViking Claude Code plugin folder with its proxy and hook modules, or None."""
-    if os.environ.get("AGY_OV_PLUGIN_ROOT"):
-        root = Path(os.environ["AGY_OV_PLUGIN_ROOT"])
-    else:
-        base = home / PLUGIN_CACHE
-        try:
-            versions = sorted((p.name for p in base.iterdir() if p.is_dir()),
-                              key=functools.cmp_to_key(compare_versions))
-        except OSError:
-            return None
-        if not versions:
-            return None
-        root = base / versions[-1]
-    if (root / PROXY).is_file():
-        for folder in (root / "lib", root / "scripts" / "shared"):
-            if all((folder / name).is_file() for name in OV_MODULES):
-                return root
+def _read_json_file(path):
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError, UnicodeDecodeError):
+        return None
+
+
+def _is_path_source(value):
+    if not isinstance(value, str):
+        return False
+    trimmed = value.strip()
+    return bool(trimmed) and not re.match(r"^[A-Za-z][A-Za-z0-9+.-]*:", trimmed)
+
+
+def plugin_module_dir(root):
+    """The OpenViking hook module folder (lib/ for 1.x or scripts/shared/ for 0.x) when all required modules exist."""
+    for rel in PLUGIN_MODULE_DIRS:
+        folder = root / rel
+        if all((folder / name).is_file() for name in REQUIRED_PLUGIN_MODULES):
+            return folder
     return None
+
+
+def plugin_missing_parts(root):
+    """The missing MCP proxy or required hook modules of a candidate plugin folder; empty when complete."""
+    missing = []
+    if not (root / PROXY).is_file():
+        missing.append(PROXY.as_posix())
+    if plugin_module_dir(root) is None:
+        existing = []
+        for rel in PLUGIN_MODULE_DIRS:
+            folder = root / rel
+            if folder.is_dir():
+                absent = [name for name in REQUIRED_PLUGIN_MODULES if not (folder / name).is_file()]
+                existing.append((rel.as_posix(), absent))
+        if len(existing) == 1 and existing[0][1]:
+            missing.append(", ".join(existing[0][1]) + " in " + existing[0][0] + "/")
+        else:
+            missing.append("required hook modules in lib/ or scripts/shared/")
+    return missing
+
+
+def _marketplace_plugin_roots(home):
+    plugins_dir = home / CLAUDE_PLUGINS
+    known = _read_json_file(plugins_dir / "known_marketplaces.json")
+    installed = _read_json_file(plugins_dir / "installed_plugins.json")
+    raw_installed = (installed.get("plugins", {}).get(OV_PLUGIN_ID)
+                     if isinstance(installed, dict) and isinstance(installed.get("plugins"), dict) else None)
+    installed_entries = [entry for entry in (raw_installed if isinstance(raw_installed, list) else ())
+                         if isinstance(entry, dict)]
+    installed_entries.sort(key=functools.cmp_to_key(
+        lambda a, b: compare_versions(str(b.get("version") or ""), str(a.get("version") or ""))))
+
+    roots = []
+    market = known.get(OV_MARKETPLACE) if isinstance(known, dict) else None
+    if (isinstance(market, dict) and isinstance(market.get("source"), dict)
+            and market["source"].get("source") == "directory"):
+        raw_dir = ((market["source"].get("path") if isinstance(market["source"].get("path"), str) else "").strip()
+                   or (market.get("installLocation") if isinstance(market.get("installLocation"), str) else "").strip())
+        if raw_dir and os.path.isabs(raw_dir):
+            market_dir = Path(os.path.abspath(raw_dir))
+            manifest = _read_json_file(market_dir / ".claude-plugin" / "marketplace.json")
+            manifest_plugins = (manifest.get("plugins")
+                                if isinstance(manifest, dict) and isinstance(manifest.get("plugins"), list) else [])
+            before = len(roots)
+            for entry in manifest_plugins:
+                if not isinstance(entry, dict) or entry.get("name") != OV_PLUGIN_NAME:
+                    continue
+                src = entry.get("source")
+                if _is_path_source(src):
+                    roots.append(Path(os.path.abspath(os.path.join(market_dir, src.strip()))))
+                elif isinstance(src, dict) and src.get("source") == "directory" and _is_path_source(src.get("path")):
+                    roots.append(Path(os.path.abspath(os.path.join(market_dir, src["path"].strip()))))
+            if len(roots) == before:
+                for entry in installed_entries:
+                    decl = entry.get("entryDeclarations")
+                    rel_source = decl.get("relativeSource") if isinstance(decl, dict) else None
+                    if _is_path_source(rel_source):
+                        roots.append(Path(os.path.abspath(os.path.join(market_dir, rel_source.strip()))))
+
+    cache_base = Path(os.path.abspath(home / PLUGIN_CACHE))
+    for entry in installed_entries:
+        raw_path = entry.get("installPath")
+        if not isinstance(raw_path, str) or not raw_path.strip() or not os.path.isabs(raw_path.strip()):
+            continue
+        install_path = Path(os.path.abspath(raw_path.strip()))
+        if not install_path.is_relative_to(cache_base):
+            roots.append(install_path)
+    return roots
+
+
+def _cache_plugin_roots(home):
+    base = home / PLUGIN_CACHE
+    try:
+        versions = sorted((p.name for p in base.iterdir() if p.is_dir()),
+                          key=functools.cmp_to_key(compare_versions), reverse=True)
+    except OSError:
+        return []
+    return [Path(os.path.abspath(base / version)) for version in versions]
+
+
+def resolve_plugin(home):
+    """The first complete OpenViking Claude Code plugin folder and any incomplete candidates skipped before it.
+
+    Checks in priority order:
+      1. AGY_OV_PLUGIN_ROOT when set (explicit override; does not fall back if incomplete)
+      2. the in-place directory source from Claude Code's openviking marketplace / installed plugins metadata
+      3. cache versions under ~/.claude/plugins/cache/openviking/openviking-memory/ from newest to oldest
+    """
+    override = (os.environ.get("AGY_OV_PLUGIN_ROOT") or "").strip()
+    if override:
+        root = Path(os.path.abspath(override))
+        missing = plugin_missing_parts(root)
+        return (root, []) if not missing else (None, [(root, missing)])
+    seen = set()
+    candidates = []
+    for candidate in _marketplace_plugin_roots(home) + _cache_plugin_roots(home):
+        if candidate not in seen:
+            seen.add(candidate)
+            candidates.append(candidate)
+    rejected = []
+    for candidate in candidates:
+        missing = plugin_missing_parts(candidate)
+        if not missing:
+            return candidate, rejected
+        rejected.append((candidate, missing))
+    return None, rejected
+
+
+def plugin_root(home):
+    """The OpenViking Claude Code plugin folder with its MCP proxy and required hook modules, or None."""
+    return resolve_plugin(home)[0]
 
 
 def base_dir(env, name, fallback):
@@ -1178,12 +1306,16 @@ class Run:
         self.rules(artifactr, memory_rule, mail_rule)
         self.skills(skills, walkr, off)
         skills = [skill for skill in skills if skill.name not in off]
-        plugin = plugin_root(self.home)
+        plugin, rejected = resolve_plugin(self.home)
         if not plugin:
-            self.say("openviking: no OpenViking Claude Code plugin in " + str(self.home / PLUGIN_CACHE)
-                     + "; no OpenViking hooks, MCP entry or allow rules")
+            for folder, missing in rejected:
+                self.say("warning: openviking: skipped incomplete plugin folder " + str(folder)
+                         + " (missing " + ", ".join(missing) + ")")
+            self.say("openviking: no complete OpenViking Claude Code plugin in marketplace metadata or "
+                     + str(self.home / PLUGIN_CACHE) + "; no OpenViking hooks, MCP entry or allow rules")
         else:
-            self.say("openviking: the hooks send the conversation of each agy session to your OpenViking server")
+            self.say("openviking: the hooks send the conversation of each agy session to your OpenViking server"
+                     " (plugin " + str(plugin) + ")")
         config_ok = self.safe_dir(self.config, create=False)
         codemode_ok = False
         if config_ok:

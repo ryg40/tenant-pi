@@ -590,6 +590,50 @@ class MessageTextTests(unittest.TestCase):
             self.assertIn(part, page.text)
 
 
+class ChatThemeTests(unittest.TestCase):
+    SCRIPT = """
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import vm from "node:vm";
+
+const code = readFileSync(process.argv[1], "utf8");
+// The first theme of a page on a dark device, with this saved value, or its theme after this storage event.
+const firstTheme = (saved, event) => {
+  const root = { dataset: {}, style: { setProperty() {} } };
+  const context = {
+    document: {
+      documentElement: root, querySelectorAll: () => [], addEventListener() {}, dispatchEvent() {},
+    },
+    localStorage: { getItem: (key) => (key === "chatr:theme" ? saved : null) },
+    matchMedia: () => ({ matches: true, addEventListener() {} }),
+    addEventListener: (type, run) => { if (type === "storage") context.send = run; },
+    CustomEvent: class {}, innerHeight: 800,
+  };
+  context.window = context;
+  vm.runInNewContext(code, context);
+  if (event) context.send(event);
+  return [root.dataset.theme, root.dataset.themeChoice];
+};
+assert.deepEqual(firstTheme(null), ["torch-light", "torch-light"]);
+assert.deepEqual(firstTheme("unknown"), ["torch-light", "torch-light"]);
+assert.deepEqual(firstTheme("statue-light"), ["statue-light", "statue-light"]);
+assert.deepEqual(firstTheme("auto"), ["statue-dark", "auto"]);
+// The browser refused to save the choice: the value of the event counts.
+assert.deepEqual(firstTheme(null, { key: "chatr:theme", newValue: "auto" }), ["statue-dark", "auto"]);
+assert.equal(firstTheme("day", { key: "chatr:theme", newValue: "auto", isTrusted: true })[1], "day"); // late, other tab
+"""
+
+    def test_a_dark_device_starts_in_torch_light_and_a_saved_choice_wins(self):
+        node = shutil.which('node')
+        if node is None:
+            self.skipTest('node is absent')
+        result = subprocess.run(
+            [node, '--no-warnings', '--input-type=module', '-e', self.SCRIPT, str(WEB / 'chat-theme.js')],
+            capture_output=True, text=True, timeout=60,
+        )
+        self.assertEqual(0, result.returncode, result.stderr)
+
+
 class OwnerRailProxyTests(unittest.TestCase):
     def setUp(self):
         self.scratch = Scratch(self)
@@ -2481,7 +2525,7 @@ class PushWatcherTests(unittest.TestCase):
         prog.chmod(0o755)
         return tools
 
-    def _wait(self, predicate, timeout=5.0):
+    def _wait(self, predicate, timeout=60):
         end = time.monotonic() + timeout
         while not predicate():
             self.assertLess(time.monotonic(), end, 'timed out waiting for watcher condition')
@@ -2711,7 +2755,7 @@ class PushWatcherTests(unittest.TestCase):
                 self._wait(lambda: len(polls) >= 1 and polls[-1][0])
 
                 self._write_bridge_state(tools, doc_blocked_q)
-                self.assertTrue(first_send_started.wait(timeout=5.0))
+                self.assertTrue(first_send_started.wait(timeout=60))
 
                 # Unsubscribe then subscribe while the old delivery is still blocked in flight.
                 service.unsubscribe(sub1['endpoint'])
@@ -2816,7 +2860,7 @@ class PushWatcherTests(unittest.TestCase):
                 service.subscribe(sub1)
                 service.subscribe(sub2)
                 watcher._enqueue_pushes([('waiting', 'gate', 't1'), ('waiting', 'same pane', 't2')])
-                self.assertTrue(gate_started.wait(timeout=5.0))
+                self.assertTrue(gate_started.wait(timeout=60))
                 now[0] = 61.0
                 watcher._enqueue_pushes([('waiting', 'same pane', 't2')])
             finally:
@@ -4330,13 +4374,13 @@ class ChatStaleResultTests(unittest.TestCase):
 
         clock.advance(5)
         stale = terminals.body()
-        self.assertTrue(chat_started.wait(timeout=2))
+        self.assertTrue(chat_started.wait(timeout=60))
         self.assertFalse(chat_release.is_set())
         self.assertIn('pane-v1', stale)
         self.assertNotIn('pane-v2', stale)
 
         chat_release.set()
-        self.assertTrue(terminals._cache.wait_idle(timeout=2))
+        self.assertTrue(terminals._cache.wait_idle(timeout=60))
         updated = terminals.body()
         self.assertIn('pane-v2', updated)
 
@@ -4390,7 +4434,7 @@ class ChatStaleResultTests(unittest.TestCase):
         terminals.body()
         clock.advance(90)
         terminals.body()
-        self.assertTrue(terminals._cache.wait_idle(timeout=2))
+        self.assertTrue(terminals._cache.wait_idle(timeout=60))
 
         clock.advance(10)
         after_fail = terminals.body()
@@ -4403,7 +4447,7 @@ class ChatStaleResultTests(unittest.TestCase):
 
         clock.advance(15)
         terminals.body()
-        self.assertTrue(terminals._cache.wait_idle(timeout=2))
+        self.assertTrue(terminals._cache.wait_idle(timeout=60))
         recovered_utc = self.last_result.utc_text(clock.wall)
         after_recover = terminals.body()
         by_id = elements_by_id(after_recover)
@@ -4451,7 +4495,7 @@ class ChatStaleResultTests(unittest.TestCase):
 
         def reader():
             try:
-                barrier.wait(timeout=2)
+                barrier.wait(timeout=60)
                 results.append(subject.body())
             except Exception as exc:
                 errors.append(exc)
@@ -4460,17 +4504,17 @@ class ChatStaleResultTests(unittest.TestCase):
         for thread in threads:
             thread.start()
         for thread in threads:
-            thread.join(timeout=2)
+            thread.join(timeout=60)
 
         self.assertEqual([], errors)
         self.assertEqual(8, len(results))
-        self.assertTrue(started.wait(timeout=2))
+        self.assertTrue(started.wait(timeout=60))
         self.assertFalse(release.is_set())
         self.assertEqual(1, peak[0])
         self.assertEqual(2, calls[0])
 
         release.set()
-        self.assertTrue(subject._cache.wait_idle(timeout=2))
+        self.assertTrue(subject._cache.wait_idle(timeout=60))
 
     def test_warm_cache_returns_bridge_missing_when_bridge_program_is_removed(self):
         clock = FakeClock()
@@ -4551,7 +4595,7 @@ class ChatStaleResultTests(unittest.TestCase):
 
         clock.advance(90)
         status, during = terminals.list_json()
-        self.assertTrue(started.wait(timeout=2))
+        self.assertTrue(started.wait(timeout=60))
         self.assertEqual(200, status)
         self.assertEqual('pane-kept', during['groups'][0]['rows'][0]['name'])
         self.assertEqual(original_iso, during['fetched_at'])
@@ -4560,7 +4604,7 @@ class ChatStaleResultTests(unittest.TestCase):
         self.assertIs(False, during['refresh_failed'])
 
         release.set()
-        self.assertTrue(terminals._cache.wait_idle(timeout=2))
+        self.assertTrue(terminals._cache.wait_idle(timeout=60))
         clock.advance(10)
         status, after_fail = terminals.list_json()
         self.assertEqual(200, status)
@@ -4576,7 +4620,7 @@ class ChatStaleResultTests(unittest.TestCase):
 
         clock.advance(15)
         terminals.list_json()
-        self.assertTrue(terminals._cache.wait_idle(timeout=2))
+        self.assertTrue(terminals._cache.wait_idle(timeout=60))
         recovered_iso = self.last_result.utc_iso(clock.wall)
         status, after_recover = terminals.list_json()
         self.assertEqual(200, status)

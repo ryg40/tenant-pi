@@ -52,6 +52,8 @@ export interface CoordinatorGroup {
 	address: string;
 	revision: string;
 	reportDigest?: string;
+	/** The terminal at the report (`TerminalRecord.instance`): a send goes only to this one. */
+	instance?: string;
 	name?: string;
 	/** The space of the coordinator terminal (the label `where` before its last " / "): the title of the surface. */
 	space?: string;
@@ -61,6 +63,8 @@ export interface CoordinatorGroup {
 	statusMessage: string;
 	/** A press of Send was accepted and its send runs: the surface shows only the small pending form, with no button. */
 	receiptPending?: boolean;
+	/** `hc send` runs now: only then does the pending form show the line about unsent text. */
+	sendRunning?: boolean;
 	/**
 	 * The coordinator works (a delivered send or a turn-start): the surface has no Send button and refuses `send`
 	 * until the next report; the other actions still work.
@@ -463,6 +467,15 @@ function buildRawSurfaceLayout(
 		const sent = pending ? "" : `: ${(group.sentPending ?? []).map((label) => `[${label}]`).join(", ")}`;
 		leftChildren.push("pending_text");
 		components.push({ id: "pending_text", component: "Text", text: `Receipt pending for ${coordinatorInText(group)}${sent}`, variant: "caption" });
+	}
+	if (pending && group.sendRunning) {
+		leftChildren.push("pending_hint");
+		components.push({
+			id: "pending_hint",
+			component: "Text",
+			text: "If this takes more than a few seconds, unsent text in the prompt of this coordinator may be the cause. If you find such text there, send or clear it: text that stays can go out together with the answer.",
+			variant: "caption",
+		});
 	}
 	let answerSlot = 0;
 	let confirmSlot = 0;

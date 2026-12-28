@@ -1,9 +1,54 @@
 // The decider ranker: the fallback, the placeholder strip and the refusal.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { networkInterfaces } from "node:os";
+import { execFileSync, spawnSync } from "node:child_process";
+import fs from "node:fs";
+import { networkInterfaces, tmpdir } from "node:os";
+import { join } from "node:path";
+import { checkDeciderKeys } from "./decider-key-cases.ts";
 import { rankWithDecider } from "../src/decider-rank.mjs";
 import { closedPort, fakeDecider } from "./helpers.mjs";
+
+test("the ranker refreshes the private decider key for each question", async (t) => {
+	let header;
+	const fake = await fakeDecider(t, { reply(body, authorization) {
+		header = authorization;
+		return VALID(body);
+	} });
+	await checkDeciderKeys(t, async (env, apiKey) => {
+		header = undefined;
+		const result = await rankWithDecider("q", CANDIDATES, { env, apiKey, baseUrl: fake.base });
+		assert.equal(result.reason, apiKey === "" ? "no key" : "ok");
+		assert.ok(!JSON.stringify(result).includes("marker"));
+		return header;
+	});
+});
+
+test("the key reader rejects a FIFO without blocking", (t) => {
+	const home = fs.mkdtempSync(join(tmpdir(), "decider-fifo-"));
+	t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+	const dir = join(home, "xdg", "owner-popup");
+	fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+	const file = join(dir, "decider.key");
+	execFileSync("mkfifo", ["-m", "600", file], { timeout: 3000 });
+	const env = { HOME: home, XDG_CONFIG_HOME: join(home, "xdg"), DECISION_API_KEY: "env-marker" };
+	// A synchronous open can stall the test runner itself. Bound the reader in a separate process.
+	const fifo = spawnSync(process.execPath, [
+		"--input-type=module",
+		"-e",
+		`
+			const { authorizeDecider } = await import(process.argv[1]);
+			const headers = {};
+			authorizeDecider(headers);
+			if (headers.Authorization !== "Bearer " + process.env.DECISION_API_KEY) process.exitCode = 1;
+		`,
+		new URL("../src/decider-key.mjs", import.meta.url).href,
+	], { env, timeout: 3000, killSignal: "SIGKILL", encoding: "utf8" });
+	assert.ifError(fifo.error);
+	assert.equal(fifo.status, 0, "FIFO falls back without a writer");
+	const diagnostic = fifo.stderr.replace(/\n$/, "");
+	assert.ok(diagnostic.length > 0 && diagnostic.length < 100 && !/marker|[\r\n]/.test(diagnostic), "single redacted diagnostic");
+});
 
 const KEY = { apiKey: "k" };
 const CANDIDATES = ["a", "b", "c", "d", "e"].map((id) => ({ id, text: `memory ${id}` }));

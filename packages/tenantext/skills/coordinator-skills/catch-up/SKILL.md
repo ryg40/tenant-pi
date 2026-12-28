@@ -72,7 +72,7 @@ Use the main checkout, its `.local/` session folders and the integration branch 
 
 | Slice | Read first | Only for a gap |
 | --- | --- | --- |
-| `sessions` | The project log `DUMMIES` through `okknow` when available, the goal and latest entries of each changed `NOTES.md`, the ledger and any stored restart brief. | The last relevant messages of the coordinator with a missing result. Follow [Session source](../retro/SKILL.md#session-source) for project keys and local files. |
+| `sessions` | The session log `.local/DUMMIES.md` of the main checkout when it exists, the goal and latest entries of each changed `NOTES.md`, the ledger and any stored restart brief. | The last relevant messages of the coordinator with a missing result. Follow [Session source](../retro/SKILL.md#session-source) for project keys and local files. |
 | `repository` | Every merge on the integration branch, branches, worktrees and tags. Include work in other checkouts of this project. | The commits of the merge or branch in question. |
 | `tickets` | All pages of changed and closed issues and all open issues, including unchanged work and `needs-approval`. Follow `docs/agents/issue-tracker.md` of the project. | Comments of the issue in question. |
 

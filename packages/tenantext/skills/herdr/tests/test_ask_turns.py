@@ -7,8 +7,10 @@ import contextlib
 import datetime
 import importlib.util
 import io
+import itertools
 import json
 import os
+import pathlib
 import sys
 import tempfile
 import time
@@ -35,6 +37,26 @@ def entry(role, text):
 
 PI_COMPACTION = {"type": "compaction", "id": "c1", "summary": "earlier work", "firstKeptEntryId": "c1"}
 CLAUDE_COMPACTION = {"type": "system", "subtype": "compact_boundary", "isSidechain": False}
+
+
+@contextlib.contextmanager
+def failing_reads(path, after, times):
+    """The first `times` reads of `path` (None: each one) give `after` lines and then a read error."""
+    real, left = open, [times]
+
+    def lines(file):
+        with file:
+            yield from itertools.islice(file, after)
+        raise OSError("a read error")
+
+    def fake(name, *args, **kw):
+        file = real(name, *args, **kw)
+        if str(name) != path or left[0] == 0:
+            return file
+        left[0] = left[0] and left[0] - 1
+        return contextlib.nullcontext(lines(file))
+    with mock.patch.object(_common, "open", fake, create=True):
+        yield
 
 
 class Pane:
@@ -213,6 +235,28 @@ class Stall(unittest.TestCase):
 
 
 
+class NextStep(unittest.TestCase):
+    """The table of SKILL.md is short, so ask.py itself must say what to do, and never "send again" for a prompt that
+    can be delivered."""
+
+    def test_an_error_after_the_send_never_gets_the_step_for_an_unsent_prompt(self):
+        steps = _common.CONTRACT["ask"]["exit"]
+        for argv, sent, stop, name, case in (
+                (["--text", "x"], False, "error: a bad file", "error", "next"),
+                (["--text", "x"], True, ValueError("a fault"), "error", "next_sent"),
+                (["--text", "x"], True, SystemExit(2), "usage", "next_sent"),
+                (["--wait-only"], False, ValueError("a fault"), "error", "next_wait"),
+                (["--wait-only"], False, SystemExit(2), "usage", "next_wait")):
+            stop = SystemExit(stop) if isinstance(stop, str) else stop
+            err = io.StringIO()
+            with self.subTest(argv=argv, stop=stop), mock.patch.object(ask, "main", side_effect=stop), \
+                    mock.patch.object(ask, "SENT", sent), mock.patch.object(sys, "argv", ["ask.py", "p-2", *argv]), \
+                    contextlib.redirect_stderr(err), self.assertRaises(SystemExit) as caught:
+                ask.run()
+            self.assertEqual(caught.exception.code, steps[name]["code"])
+            self.assertTrue(err.getvalue().endswith(f"next: {steps[name][case]}\n"), err.getvalue())
+
+
 class WaitOnly(unittest.TestCase):
     def test_a_wait_only_run_sends_no_prompt_and_prints_the_reply_of_the_running_turn(self):
         pane = Pane(self, status="working", lines=[entry("user", "the task"), entry("assistant", "a first step")])
@@ -228,6 +272,72 @@ class WaitOnly(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertTrue(out.endswith("--- reply ---\nthe last reply\n"), out)
         self.assertLess(pane.clock, 1010)
+
+    def test_a_wait_only_run_presents_a_text_as_the_answer_only_when_that_is_proven(self):
+        steps = _common.CONTRACT["ask"]["exit"]["reply"]
+        old = (entry("user", "the old task"), entry("assistant", "the old answer"))
+        error = entry("assistant", "API Error: 529 overloaded")
+
+        def step(pane):
+            code, out = pane.run("--wait-only")
+            self.assertEqual(code, 0, out)
+            return next(line[len("next: "):] for line in out.splitlines() if line.startswith("next: "))
+
+        turn = Pane(self, status="working", lines=[*old, entry("user", "the new task")])
+        turn.at(5, reply_and_idle("the new answer"))
+        self.assertEqual(step(turn), steps["next"])
+        failed = Pane(self, status="working", lines=[*old, entry("user", "the new task")])
+        failed.at(5, lambda pane: (pane.write(error), setattr(pane, "status", "idle")))
+        stopped = Pane(self, status="working", lines=[*old, entry("user", "the new task")])
+        stopped.at(5, lambda pane: setattr(pane, "status", "idle"))
+        # The pane works at the start, but its transcript gets nothing: the new prompt never came in.
+        works = Pane(self, status="working", lines=old)
+        works.at(5, lambda pane: setattr(pane, "status", "idle"))
+        # The only text of the turn is older than this wait. The wait saw an API error, no reply.
+        step_then_error = Pane(self, status="working", lines=[*old, entry("user", "the new task"),
+                                                              entry("assistant", "a first step")])
+        step_then_error.at(5, lambda pane: (pane.write(error), setattr(pane, "status", "idle")))
+        for name, pane in (("API error", failed), ("no answer", stopped), ("only work", works),
+                           ("a first step, then an API error", step_then_error),
+                           ("API error before the wait", Pane(self, lines=[*old, entry("user", "the new task"), error])),
+                           ("a prompt that never reached the transcript", Pane(self, lines=old))):
+            with self.subTest(name):
+                self.assertIn(step(pane), (steps["next_unknown"], steps["next_earlier"]))
+
+    def test_a_reply_that_comes_after_the_read_never_certifies_the_older_text(self):
+        pane = Pane(self, status="working", lines=[entry("user", "the old task"), entry("assistant", "the old answer"),
+                                                   entry("user", "the new task")])
+        pane.at(5, lambda pane: setattr(pane, "status", "idle"))
+        report = ask.report
+
+        def late_flush(*args):  # between the read of the text and its next step
+            pane.write(entry("assistant", "the new answer"))
+            report(*args)
+        with mock.patch.object(ask, "report", late_flush):
+            _, out = pane.run("--wait-only")
+        self.assertIn("the old answer", out)
+        self.assertIn(f"next: {_common.CONTRACT['ask']['exit']['reply']['next_unknown']}\n", out)
+
+    def test_an_unreadable_transcript_never_counts_as_no_reply_or_as_an_old_one(self):
+        steps = _common.CONTRACT["ask"]["exit"]["reply"]
+        lines = [entry("user", "the old task"), entry("assistant", "the old answer")]
+        pane = Pane(self, lines=lines)
+        with failing_reads(pane.path, after=1, times=None):
+            code, out = pane.run("--wait-only")
+            self.assertEqual(code, 0, out)
+            self.assertIn(ask.UNREADABLE_LINE, out)
+            self.assertIn(f"next: {steps['next_no_transcript']}\n", out)
+            self.assertNotIn("the old answer", out)
+            code, out = pane.run("--text", "the new task")
+        self.assertEqual(code, ask.EXIT["error"], out)
+        self.assertTrue(out.startswith(ask.NOT_SENT), out)
+        self.assertNotIn(("agent", "prompt"), pane.calls)
+
+        # One error at the start of the wait: the older lines are not known, so the text is not proven to be new.
+        pane = Pane(self, lines=lines)
+        with failing_reads(pane.path, after=1, times=1):
+            _, out = pane.run("--wait-only")
+        self.assertIn(f"next: {steps['next_unknown']}\n", out)
 
     def test_a_wait_only_run_keeps_the_exit_codes(self):
         pane = Pane(self, status="working", lines=[entry("user", "the task")])
@@ -457,6 +567,28 @@ class PiTurnOnDisk(PiFiles, unittest.TestCase):
                           {"type": "custom_message", "customType": "herdr-task-notification", "content": "go on"})
         pane.at(30, lambda q: self.append(path, self.step(q.clock, True)))
         code, out = pane.run("--wait-only", "--timeout", "600")
+        self.assertEqual(code, 0, out)
+        self.assertTrue(out.endswith("--- reply ---\nStatus: complete\n"), out)
+
+
+    def test_a_read_error_before_the_custom_message_never_certifies_the_old_reply(self):
+        pane = self.pane()
+        path = self.saved(pane)
+        custom = {"type": "custom_message", "customType": "herdr-task-notification", "content": "go on"}
+        old, new = self.step(self.now + 2, True), self.step(self.now + 3, True)
+        old["message"]["content"][0]["text"] = "the old reply"
+        pane.at(3, lambda q: self.append(path, old, custom, new))
+        real, failed = ask.transcript_rows, []
+
+        def rows(name):  # one error, in the first read that sees the custom_message, just before it
+            if not failed and "custom_message" in pathlib.Path(name).read_text():
+                failed.append(name)
+                with failing_reads(name, after=2, times=1):
+                    return real(name)
+            return real(name)
+        with mock.patch.object(ask, "transcript_rows", rows):
+            code, out = pane.run("--wait-only", "--timeout", "600")
+        self.assertTrue(failed)
         self.assertEqual(code, 0, out)
         self.assertTrue(out.endswith("--- reply ---\nStatus: complete\n"), out)
 

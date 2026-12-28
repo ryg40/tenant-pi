@@ -31,7 +31,7 @@ export interface DetectOptions {
 	readClaudeFile?: (path: string) => unknown;
 	/** Pi's stored credential for `anthropic`. Injected so tests and the doctor CLI need no Pi runtime. */
 	readPiCredential?: () => unknown;
-	/** The slot meter can ask the official client to renew an existing, inactive login. */
+	/** Report an expired login without returning its token or reading the login again. */
 	onInactiveClaude?: () => void;
 	sources?: readonly AnthropicSourceId[];
 	now?: number;

@@ -5,7 +5,7 @@ An active Claude Code login works too. <!-- edition:full-line -->
 
 The extension only reads. It never refreshes a token and never writes a credential file.
 
-One command of the kit writes a credential: `claude-account`, which the owner runs to switch between up to three Claude accounts. See [Claude accounts](claude-accounts.md). The meter still writes no credential. With that account store, the meter shows one row for each account. <!-- edition:full-line -->
+One command of the kit writes a credential: `claude-account`, which the owner runs to switch between up to three Claude accounts. See [Claude accounts](claude-accounts.md). The meter still writes no credential. With that account store, the meter shows one row for each account. A slot that is not live, with an expired saved login, shows `login expired`. Nothing in the kit renews that login: start the slot command (`claude1`, `claude2` or `claude3`) once, and Claude Code renews its own login. <!-- edition:full-line -->
 
 ## Verification state
 
@@ -57,7 +57,7 @@ A credential is active only when all of these are true:
 - The expiry time is later than the current time.
 
 An API-key credential has no subscription quota. The extension treats it as absent. A token past its expiry is absent. Pi refreshes its own login.
-Claude Code refreshes its file. <!-- edition:full-line -->
+Claude Code refreshes its file, also in a slot folder when the slot command runs. <!-- edition:full-line -->
 
 The meter tries each active credential in the order of the table. HTTP 401 or 403 moves to the next one. Any other failure stops the walk.
 
@@ -71,13 +71,15 @@ The meter tries each active credential in the order of the table. HTTP 401 or 40
 | An active credential, but the request fails or the response has no known window (`mode: auto`), with an earlier good reading | The row stays with the last good reading and no error chip. The snapshot state is `unknown`. This lasts until a window of that reading resets, or until the reading is 24 hours old |
 | The same failure with no earlier good reading, or after that limit | Nothing. `/anthropic-usage` shows the fixed error text |
 | A failed request with `mode: on`, or no active credential with `mode: on` | `Claude ✗ error` |
+| An account store slot that is not live, with an expired token and a fresh reading | The normal row of that reading, with no mark |
+| An account store slot that is not live, with an expired token and no fresh reading | The last reading with the dim mark `login expired`, up to one day, also with `mode: on`. With no reading, `Claude2 login expired`. Never `✗ error`. See [Claude accounts](claude-accounts.md#meters) for the rule |
 | A window at 25% or less / 10% or less | Amber `⚠` / red `✗` chip with its reset time |
 
 The plan comes from `subscriptionType` through the allow-list. It shows in `/anthropic-usage`, in the doctor line and in `/ops-footer report`. The footer row does not show the plan. The Pi login has no plan field, so that source reports no plan.
 
 ## Refresh
 
-The footer asks for a refresh on its health poll. The meter answers at most once per `pollSeconds` (default 300). When the provider of the active model is `anthropic`, a settled turn refreshes after 60 seconds.
+The footer asks for a refresh on its health poll. The meter answers at most once per `pollSeconds` (default 3600). When the provider of the active model is `anthropic`, a settled turn refreshes after 60 seconds.
 
 <!-- edition:full -->
 ### Shared reading
@@ -112,14 +114,14 @@ Events: the extension publishes `tenantext:anthropic:status`. It listens for `te
 Optional file: `~/.pi/agent/anthropic-usage/settings.json` (or under `PI_CODING_AGENT_DIR`).
 
 ```json
-{ "mode": "auto", "sources": ["pi"], "pollSeconds": 300 }
+{ "mode": "auto", "sources": ["pi"], "pollSeconds": 3600 }
 ```
 
 | Key | Values |
 | --- | --- |
 | `mode` | `auto` (default), `on` (also show an error chip), `off`. `TENANTEXT_ANTHROPIC_USAGE` overrides it |
 | `sources` | The source ids to use. Unknown ids are ignored |
-| `pollSeconds` | 60 to 3600 |
+| `pollSeconds` | 60 to 3600 (default 3600) |
 
 The default of `sources` is `["claude-code", "pi"]`, and the order is fixed: `claude-code`, then `pi`. <!-- edition:full-line -->
 
@@ -128,6 +130,6 @@ The default of `sources` is `["claude-code", "pi"]`, and the order is fixed: `cl
 The token stays inside the Authorization header. The bus snapshot, the footer, `/anthropic-usage` and the doctor name the source id, never the value and never a file path. The snapshot holds only the state, a fixed error text, the source id, the plan, the window labels, the percents and the reset times. Error text is one of a fixed set of strings, for example `HTTP 401`.
 
 The footer adapter accepts only the window labels `7d`, `opus`, `sonnet` and `fable` (a `5h` window does not cross), the source id `pi` and the five plan values. Any other value does not cross.
-It also accepts the source id `claude-code` and the slots `1` and `2`. A slot entry crosses only as its slot, its active mark, its state, its plan and its windows: no token, path or email. <!-- edition:full-line -->
+It also accepts the source id `claude-code` and the slots `1`, `2` and `3`. A slot entry crosses only as its slot, its active mark, its state, its plan, its windows and the literal `expired: true`: no token, path or email. <!-- edition:full-line -->
 
 Warning: The extension reads a live OAuth access token from a file of another program. Keep `~/.claude/.credentials.json` at mode `0600`. <!-- edition:full-line -->

@@ -170,7 +170,7 @@ export async function votes(question, space, { ask, timeoutMs = VOTE_TIMEOUT_MS,
 }
 
 // Command of one isolated headless call. Setting `judge.cmd` = {cmd, model, configDir}.
-// Not run in this build: the owner has not named the account (configDir).
+// No command runs it yet. It has no default: each of the three values comes from the caller.
 // `cmd` must be an absolute path: the short PATH of the call does not find a bare name.
 // `--safe-mode` (listed by `claude --help` of Claude Code 2.1.353) turns off CLAUDE.md, skills, plugins, hooks and MCP servers.
 export function buildJudgeCommand(setting) {

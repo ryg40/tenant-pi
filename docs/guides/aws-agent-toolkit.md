@@ -1,9 +1,25 @@
 # Agent Toolkit for AWS
 
-The Agent Toolkit for AWS (`aws/agent-toolkit-for-aws`, Apache-2.0) gives a coding agent AWS skills and the AWS MCP Server. The kit installs it as six optional rows, all off by default. `install.sh` clones the upstream repository at one pinned commit into a folder of the kit. Pi gets the skills and the server `aws-mcp`. The kit launcher starts `aws-mcp`, unsigned by default.
+The Agent Toolkit for AWS (`aws/agent-toolkit-for-aws`, Apache-2.0) gives a coding agent AWS skills and the AWS MCP Server. The kit installs it as six optional rows, all off by default: each row is one choice of `install.sh`. Pi gets the skills and the server `aws-mcp`, which the kit launcher starts unsigned by default.
 Claude Code gets the plugins after a separate yes, and it starts `aws-mcp` with the same kit launcher. <!-- edition:full-line -->
 
-The pin is commit `2b762874f54913b9b43d1aa59a464b67486fbd85` of 2026-11-16, with the proxy `mcp-proxy-for-aws-cli` 1.8.0. The upstream repository has no release tag. `source` in `config/manifest.json` holds the URL and the commit.
+## Install
+
+You need:
+
+- `git` on `PATH`, and network access to GitHub for the first clone. Without `git`, `install.sh` stops before its first write.
+- `uv`: the server `aws-mcp` starts with `uvx`, which downloads the proxy from PyPI at the first start. Without `uvx`, the installer prints one line and goes on. Install uv from [the uv documentation](https://docs.astral.sh/uv/).
+- AWS access for real AWS work: an AWS account, and a profile or other credentials of your own. The kit writes no AWS profile, no credential and no account value. The toolkit and the skill `signing-in-to-aws` describe the setup of AWS access.
+
+Warning: the skills guide the agent to run AWS commands with your AWS access. Such commands can change resources and cost money.
+
+`--with all` leaves the AWS rows out. Name them in `--with`, and name `aws-core` with each other plugin row. This example makes a new profile `cloud`, which also becomes the default for `pi`. Do not name a profile `aws`: its launcher would hide the AWS CLI.
+
+```sh
+./install.sh --new cloud --shell bash --with aws-core,aws-agents --yes
+```
+
+When a profile still has the old MCP adapter, first follow [Review the servers first](modules.md#review-the-servers-first). For a profile that you have, use `--upgrade <name>` in place of `--new cloud`, and name every AWS row that you want to keep: [an upgrade turns off the others](#turn-a-row-off-or-move-the-pin).
 
 ## What the rows give
 
@@ -35,21 +51,9 @@ Projects without links get none of the skills of the row.
 
 The kit never makes, changes or removes these links. So `<profile>/kit-aws.json` records whether the last run turned each linked row on or off, and the next run without `--with` keeps that choice.
 
-`--with all` leaves the AWS rows out. Name them in `--with`:
-
-```sh
-./install.sh --new aws --shell bash --with aws-core,aws-agents --yes
-```
-
-## Needs
-
-- `git` on `PATH`, and network access to GitHub for the first clone. Without `git`, `install.sh` stops before its first write.
-- `uv`: the server `aws-mcp` starts with `uvx`, which downloads the proxy from PyPI at the first start. Without `uvx`, the installer prints one line and goes on. Install uv from [the uv documentation](https://docs.astral.sh/uv/).
-- AWS access for real AWS work: an AWS account, and a profile or other credentials of your own. The kit writes no AWS profile, no credential and no account value. The toolkit and the skill `signing-in-to-aws` describe the setup of AWS access.
-
-Warning: the skills guide the agent to run AWS commands with your AWS access. Such commands can change resources and cost money.
-
 ## The clone
+
+The pin is commit `2b762874f54913b9b43d1aa59a464b67486fbd85` of 2026-11-16, with the proxy `mcp-proxy-for-aws-cli` 1.8.0. The upstream repository has no release tag. `source` in `config/manifest.json` holds the URL and the commit.
 
 The clone is `~/.local/share/tenant-pi/git/github.com/aws/agent-toolkit-for-aws`, detached at the pin. One clone serves each profile.
 It serves Claude Code too. <!-- edition:full-line -->
@@ -67,7 +71,9 @@ The run refuses the clone in these cases:
 - A key of the local git config that `git clone` does not write, for example a hook path, `core.fsmonitor`, a filter or an include.
 - A `HEAD` that differs from the pin after the checkout.
 
-Each git command of the installer runs without hooks and without code from the git config. The options are `core.hooksPath=/dev/null`, `core.fsmonitor=false`, `protocol.allow=never` with `protocol.https.allow=always`, an empty `credential.helper`, no submodule recursion, no automatic gc, and `/dev/null` for `core.excludesFile` and `core.attributesFile`. The environment has `GIT_CONFIG_NOSYSTEM=1`, `GIT_CONFIG_GLOBAL=/dev/null`, `GIT_TERMINAL_PROMPT=0` and `GIT_NO_REPLACE_OBJECTS=1`, and no inherited `GIT_*` variable. The first clone uses no template (`--template=`). So your own git config does not apply to the clone. A proxy in `HTTPS_PROXY` still applies.
+### Git settings of the installer
+
+Your own git config does not apply to the clone; a proxy in `HTTPS_PROXY` still applies. Each git command of the installer runs without hooks and without code from the git config. The options are `core.hooksPath=/dev/null`, `core.fsmonitor=false`, `protocol.allow=never` with `protocol.https.allow=always`, an empty `credential.helper`, no submodule recursion, no automatic gc, and `/dev/null` for `core.excludesFile` and `core.attributesFile`. The environment has `GIT_CONFIG_NOSYSTEM=1`, `GIT_CONFIG_GLOBAL=/dev/null`, `GIT_TERMINAL_PROMPT=0` and `GIT_NO_REPLACE_OBJECTS=1`, and no inherited `GIT_*` variable. The first clone uses no template (`--template=`).
 
 ## The server aws-mcp in Pi
 
@@ -93,6 +99,18 @@ The server gives eight tools, for example `aws___search_documentation`, `aws___r
 
 ## Signing
 
+The server is unsigned by default. To sign with one profile, set `AWS_MCP_PROXY_PROFILES` to its name before you start the agent. Use a profile with read-only rights.
+
+Warning: with `AWS_MCP_PROXY_PROFILES` set, the server signs its calls with your AWS access.
+
+```sh
+AWS_MCP_PROXY_PROFILES=my-readonly-profile pi
+```
+
+The proxy reads the variable from the environment of the agent, and the launcher then keeps the environment as it is. The first name is the default profile. More names, separated by spaces, can be selected per call.
+
+### How the launcher keeps it unsigned
+
 The proxy has no switch that turns signing off. Its option `--skip-auth` only allows missing credentials: the proxy signs when the AWS credential chain finds credentials. So the kit launcher starts the proxy with an empty credential chain, unless you name a profile:
 
 - It removes each `AWS_*` variable except `AWS_REGION`, `AWS_DEFAULT_REGION` and `AWS_CA_BUNDLE`.
@@ -114,16 +132,6 @@ This closes each provider of the credential chain of botocore 1.43.83, the versi
 
 The proxy then finds no credentials, and `--skip-auth` sends each request unsigned. Documentation search and the Region tools work unsigned. The launcher writes no file and reads no credential. A new pin of the proxy can bring a new botocore; check its provider list before a pin move.
 
-To sign with one profile, set `AWS_MCP_PROXY_PROFILES` to its name before you start the agent. Then the launcher keeps the environment as it is:
-
-```sh
-AWS_MCP_PROXY_PROFILES=my-readonly-profile pi
-```
-
-The proxy reads the variable from the environment of the agent. The first name is the default profile. More names, separated by spaces, can be selected per call. Use a profile with read-only rights.
-
-Warning: with `AWS_MCP_PROXY_PROFILES` set, the server signs its calls with your AWS access.
-
 <!-- edition:full -->
 ## Claude Code
 
@@ -132,7 +140,16 @@ Full edition only. [The Claude Code guide of the AWS rows](aws-claude-code.md#th
 
 ## Turn a row off or move the pin
 
-On an upgrade, the AWS rows follow the selection. A row that the kit installed and that the selection leaves out is turned off, and the plan shows `-remove`. The run removes only what the kit wrote:
+To turn a row off, run an upgrade that leaves it out of `--with`, and name each AWS row that you want to keep.
+With Claude Code, add `--claude-aws`, so the run also takes out the Claude Code parts of the rows that go off. <!-- edition:full-line -->
+
+When the profile still has the old MCP adapter, first follow [Review the servers first](modules.md#review-the-servers-first). For example, this keeps only `aws-core`:
+
+```sh
+./install.sh --upgrade cloud --shell bash --with aws-core --yes
+```
+
+The plan shows `-remove` for a row that the kit installed and that goes off. The run removes only what the kit wrote:
 
 - The skills entries that name the clone.
 - The `aws-mcp` entry that `kit-aws.json` records, while it is unchanged.
@@ -141,11 +158,7 @@ On an upgrade, the AWS rows follow the selection. A row that the kit installed a
 Your own entries and the clone stay.
 The marketplace stays too. Without `--claude-aws`, the Claude Code parts stay, and the plan says so. <!-- edition:full-line -->
 
-```sh
-./install.sh --upgrade aws --shell bash --with aws-core --yes
-```
-
-With Claude Code, add `--claude-aws` to that line, so the run also takes out the Claude Code parts of the rows that go off. <!-- edition:full-line -->
+### Move the pin
 
 A pin move is a change of `source.commit` of the six rows in `config/manifest.json`, by the pin rule of [the module versions](../../UPDATE.md#the-module-versions). The six rows must name one commit. Before a move, read the diff of the upstream repository: the skill lists, the hooks and the MCP entries. Then an upgrade moves the clone.
 It also moves the Claude Code plugins. <!-- edition:full-line -->

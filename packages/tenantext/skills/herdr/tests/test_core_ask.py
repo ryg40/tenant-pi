@@ -39,6 +39,7 @@ class AskCore(FakeCore):
         self.send_wait = send_wait or {"reason": "status", "ended": True, "status": "done", "turn": 2}
         self.waits = list(waits)
         self.on_send = on_send
+        self.screen = "screen text"
 
     def __call__(self, *args, timeout=None):
         if args[0] == "send":
@@ -54,7 +55,7 @@ class AskCore(FakeCore):
             return 0, nxt, ""
         if args[0] == "read":
             self.calls.append(args)
-            return 0, None, "screen text"
+            return 0, {"text": self.screen}, ""
         if args[0] == "kill":
             self.calls.append(args)
             self.terminals.pop(args[1], None)
@@ -135,6 +136,16 @@ class OneSend(AskCase):
                 code, out = self.run_main(ask, core, core.terminals["t1"], ["ask.py", "t2", "--text", "do the task"])
                 self.assertEqual(code, want, out)
                 self.assertEqual(core.did("send"), [])
+
+    def test_an_open_panel_of_the_target_gets_no_send(self):
+        core = AskCore(agent("t1"), agent("t2", state="done"))
+        rule = "\u2500" * 40
+        for box in (f"\n{rule}\n\u276f \n{rule}\n  footer", ""):  # The second screen of the panel hides the input box.
+            with self.subTest(box=bool(box)):
+                core.screen = f"history\n  1. Yes\n\n  enter to confirm \u00b7 esc to cancel{box}"
+                code, out = self.run_main(ask, core, core.terminals["t1"], ["ask.py", "t2", "--text", "do the task"])
+                self.assertEqual((code, core.did("send")), (ASK["blocked"], []), out)
+                self.assertEqual(_common.task_send_state(out), "not_sent")
 
     def test_a_remote_ended_agentless_or_own_target_gets_no_send(self):
         bare = terminal("t4")

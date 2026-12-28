@@ -136,6 +136,7 @@ Do not give `okknow` to an agent that reads untrusted web pages. A prompt inject
 | `OKKNOW_ORIGIN differs from the origin` | Unset `OKKNOW_ORIGIN`, or run `okknow setup` with the new origin. |
 | `missing credentials` | Export the two variables in the startup file of the shell, then start a new shell. |
 | `401` | The server refused the credentials. Check the two variables. |
+| `read` gives `HTTP 500` (`Failed to read document`) for a page that `ls` shows | The page can be over the open size limit of OpenKnowledge, 512 KiB. Check it with `exec { command: "wc -c <page>.md" }`, which still works. Rename the full page and continue in a new page; start a new page before an append-only page reaches the limit. |
 | `okknow: command not found` | Run `~/.local/bin/okknow`, or put `~/.local/bin` on `PATH`. The kit launcher of a profile with the module adds it. |
 | `refused: ... has the origin ...` from `setup --yes` | The config has another origin. Add `--replace-origin` to replace it, or run `okknow setup` in a terminal. |
 | MCP `okknow` missing in Pi | Check `/mcp`, then run `/mcp reconnect okknow`. |

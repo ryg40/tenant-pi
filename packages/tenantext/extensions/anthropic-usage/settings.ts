@@ -1,5 +1,6 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import { DEFAULT_POLL_SECONDS } from "../../shared/claude-accounts.mjs";
 import { agentDir } from "../../src/agent-dir.ts";
 import { SOURCE_ORDER, type AnthropicSourceId } from "./detect.ts";
 
@@ -9,7 +10,7 @@ import { SOURCE_ORDER, type AnthropicSourceId } from "./detect.ts";
  */
 export type AnthropicMode = "auto" | "on" | "off";
 export interface AnthropicUsageSettings { mode: AnthropicMode; sources: AnthropicSourceId[]; pollSeconds: number }
-export const defaults: AnthropicUsageSettings = { mode: "auto", sources: [...SOURCE_ORDER], pollSeconds: 300 };
+export const defaults: AnthropicUsageSettings = { mode: "auto", sources: [...SOURCE_ORDER], pollSeconds: DEFAULT_POLL_SECONDS };
 
 export const anthropicSettingsPath = (dir = agentDir()): string => join(dir, "anthropic-usage", "settings.json");
 

@@ -26,13 +26,13 @@ test("the Claude Code plugin ships the Herdr runtime and command without drift",
 	const copy = join(built, "herdr");
 	const expected = [
 		"SKILL.md", "SPAWN.md", "LAYOUT.md", "contract.json", "roles.json", "resources.json",
-		"resources.local.example.json", "models.example.json", "model-table.example.json", "free-review.example.json", "commands/handoff_coordinator.md",
+		"resources.local.example.json", "models.example.json", "model-table.example.json", "free-review.example.json", "permissions.example.json", "place.example.json", "commands/handoff_coordinator.md",
 		"commands/spawn_agent.md", "commands/free-review.md",
 		"roles/contract.md", "roles/coordinator.md", "roles/researcher.md", "roles/reviewer.md",
 		"roles/scout.md", "roles/worker.md", "scripts/_common.py", "scripts/ask.py", "scripts/close.py",
-		"scripts/credsync-launch.sh", "scripts/delegate.py", "scripts/duty.py", "scripts/free_review.py", "scripts/goal_carry.py", "scripts/handoff.py", "scripts/handoff_attempt.py", "scripts/handoff_text.py", "scripts/harness_agy.py", "scripts/harness_claude.py", "scripts/init.py", "scripts/last-reply.py", "scripts/mcp-bearer-helper.sh", "scripts/model_table.py",
-		"scripts/owner_words.py", "scripts/panes.py", "scripts/resources.py", "scripts/role_models_text.py", "scripts/role_set.py", "scripts/spawn.py",
-		"scripts/watch.py",
+		"scripts/credsync-launch.sh", "scripts/delegate.py", "scripts/duty.py", "scripts/free_review.py", "scripts/goal_carry.py", "scripts/handoff.py", "scripts/handoff_attempt.py", "scripts/handoff_text.py", "scripts/harness_agy.py", "scripts/harness_claude.py", "scripts/init.py", "scripts/last-reply.py", "scripts/mcp-bearer-helper.sh", "scripts/model_table.py", "scripts/move.py",
+		"scripts/open_sessions.py", "scripts/owner_words.py", "scripts/panes.py", "scripts/permissions.py", "scripts/place.py", "scripts/resources.py", "scripts/role_models_text.py", "scripts/role_set.py", "scripts/session_usage.py", "scripts/spawn.py",
+		"scripts/state_card.py", "scripts/watch.py", "systemd/session-usage.service", "systemd/session-usage.timer",
 	];
 	// Private model notes are absent from portable snapshots in both directories.
 	if (existsSync(join(source, "MODEL-NOTES.md"))) expected.push("MODEL-NOTES.md");

@@ -10,12 +10,13 @@
 >
 > - `README.md` records the kit changes and uses paths in the fork instead of links to a fork account.
 > - `package.json` and `package-lock.json` pin the MCP client. The lock file also updates its dependencies. JSON does not allow comments, so this list records both changes.
-> - `index.ts` limits recall to user prompts. It works with `tools.ts` to filter tools with `OPENVIKING_PI_TOOLS`.
+> - `index.ts` limits recall to user prompts. It works with `tools.ts` to filter tools with `OPENVIKING_PI_TOOLS`, and leaves the session-history note out when that list has no `session_history`.
 > - `config.ts` enables archive overviews on resume by default and declares the MCP tool-call timeout.
 > - `shared/config-schema.mjs`, `shared/mcp-proxy-config.mjs`, `shared/mcp-proxy-config.d.mts` and `lib/mcp-bridge.mjs` support `mcpToolCallTimeoutMs`. Set it in `plugin.pi` or with `OPENVIKING_MCP_TOOL_CALL_TIMEOUT_MS`. The default is 60 seconds. This timeout does not change REST request timeouts.
 > - `shared/doctor-core.mjs` checks for root key errors with a case-insensitive string search. It checks and reads each file through the same descriptor and omits key fragments from JSON reports.
 > - `shared/setup-wizard.mjs` makes private backups and checks for concurrent edits before atomic replacement. `shared/workspace-config.mjs` checks the workspace path and limits how much it reads from the open file.
 > - `skills/ov-experience-memory/SKILL.md` adds a stop rule. An empty or missing first result, a busy server or an open circuit breaker ends Experience searches for that session.
+> - `skills/openviking-memory/SKILL.md`, `skills/openviking-skills/SKILL.md` and `skills/ov-memory-doctor/SKILL.md` name the tools that a pane of the kit offers.
 > - `tests/config.test.mjs`, `tests/handshake-once.test.mjs`, `tests/local-fork.test.mjs`, `tests/mcp-bridge-config.test.mjs` and `tests/session-history.test.mjs` use the local test home helper. They also cover concurrent setup edits, user events and timeout settings.
 > - `tests/doctor.test.mjs` checks credential redaction. `tests/mcp-bridge.test.mjs` checks tool-call timeouts. `tests/mcp-tools.test.mjs` checks the tool filter. The kit adds `tests/lifecycle.test.mjs` for Pi session tests.
 
@@ -233,7 +234,7 @@ Unlike Hermes's stale prefetch (recall from previous turn's query, injected one 
 
 The extension keeps no tool catalogue of its own. At session start it asks the server's `/mcp` endpoint for `tools/list` and registers one pi tool per descriptor it gets back, named `openviking_` + the server's own name, with the server's description and argument schema. A server that gains, drops or re-documents a tool changes pi's tool surface at the next session, with no extension release.
 
-`OPENVIKING_PI_TOOLS` is a Pi-only allowlist for the registered OpenViking tools: a comma-separated list of server tool names without the `openviking_` prefix, for example `OPENVIKING_PI_TOOLS=find,read,search,remember,rule_search,list`. Unset or empty registers all tools. An unknown name is logged once (with `OPENVIKING_DEBUG_LOG`) and is not an error. The `viking://` guard of the built-in file tools names `openviking_read`, `openviking_grep`, `openviking_glob`, `openviking_list`, `openviking_write` and `openviking_edit` in its hint; keep the tools in the list that you want that hint to offer.
+`OPENVIKING_PI_TOOLS` is a Pi-only allowlist for the registered OpenViking tools: a comma-separated list of server tool names without the `openviking_` prefix, for example `OPENVIKING_PI_TOOLS=find,read,search,remember,rule_search,list`. Unset or empty registers all tools. The `herdr` skill sets the list for each pane that it starts (`SPAWN.md`, "Smaller session starts"). An unknown name is logged once (with `OPENVIKING_DEBUG_LOG`) and is not an error. The `viking://` guard of the built-in file tools names `openviking_read`, `openviking_grep`, `openviking_glob`, `openviking_list`, `openviking_write` and `openviking_edit` in its hint; keep the tools in the list that you want that hint to offer.
 
 One server returned these tools:
 

@@ -226,7 +226,7 @@
       "group": "skills",
       "title": "DUMMIES reports",
       "description": "A coordinator session ends each reply with a short report for a junior developer.",
-      "when_on": "All your Pi profiles share the switch. The autostart block goes into the instruction file of this profile. By default each report is logged: through okknow to the DUMMIES page of the project, else to a local log of your user. The log has its own switch.",
+      "when_on": "All your Pi profiles share the switch. The autostart block goes into the instruction file of this profile. By default each session adds entries to a local log: .local/DUMMIES.md of the repository, which never gets into a commit. Outside a Git repository it is a file in your config folder. The log has its own switch.",
       "when_off": "Replies have no fixed report form, and the next prompt draft shows nothing. Earlier reports and logs stay.",
       "default": "ask",
       "needs": ["consent"],

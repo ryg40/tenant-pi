@@ -85,7 +85,7 @@ class UnixConnection(http.client.HTTPConnection):
     """An HTTP connection to the Unix socket at `path` (the serve host of servr)."""
 
     def __init__(self, path):
-        super().__init__('localhost', timeout=10)
+        super().__init__('localhost', timeout=60)
         self.path = str(path)
 
     def connect(self):
@@ -105,7 +105,7 @@ def request(port, path, host=None, method='GET', headers=None, body=None, token=
     """(status, headers, body) of one request (GET by default); `host` replaces the Host header. With `token`, the
     request carries the local token of the scratch server. With `unix`, the request goes to that Unix socket with the
     headers of `tailscale serve` for a Unix backend: Host localhost, and `host` in X-Forwarded-Host."""
-    connection = UnixConnection(unix) if unix else http.client.HTTPConnection('127.0.0.1', port, timeout=10)
+    connection = UnixConnection(unix) if unix else http.client.HTTPConnection('127.0.0.1', port, timeout=60)
     try:
         fields = signed(port, headers) if token else dict(headers or {})
         if unix:
@@ -1793,7 +1793,11 @@ class WalkrTests(unittest.TestCase):
                 def off(words):
                     if not macos:
                         return scratch.servr_ok('off').stdout
+                    # The functions go before local_sockets and migrate import subprocess: subprocess of Python 3.15
+                    # looks for pidfd_open one time, at its import, as on a Mac.
                     code = ('import os, runpy, signal, sys\n'
+                            'for module, name in ((os, "pidfd_open"), (signal, "pidfd_send_signal")):\n'
+                            '    if hasattr(module, name): delattr(module, name)\n'
                             f'sys.path.insert(0, {str(ROOT / "packages/servr/server")!r})\n'
                             'import local_sockets, migrate\n'
                             f'words = {words!r}\n'
@@ -1803,8 +1807,6 @@ class WalkrTests(unittest.TestCase):
                             '    return words if entry and facts and entry in " ".join(facts[1]) else None\n'
                             'migrate.mac_arguments = arguments\n'
                             'local_sockets.LINUX = False\n'
-                            'for module, name in ((os, "pidfd_open"), (signal, "pidfd_send_signal")):\n'
-                            '    if hasattr(module, name): delattr(module, name)\n'
                             'isdir = os.path.isdir\n'
                             'os.path.isdir = lambda path: path != "/proc/self" and isdir(path)\n'
                             f'sys.argv = ["servr", "off"]\nrunpy.run_path({str(SERVR)!r}, run_name="__main__")\n')

@@ -6,8 +6,10 @@ Run: python3 -m unittest discover -s skills/herdr/tests
 import contextlib
 import importlib.util
 import io
+import itertools
 import json
 import os
+import subprocess
 import sys
 import tempfile
 import threading
@@ -50,6 +52,15 @@ def terminal(address, space="sp1", tab="tb1", state="live", role=None, age=60, w
             "labels": labels, "status": {"app": "claude-code", "state": "idle"}, "title": f"title of {address}"}
 
 
+def listed_row(t):
+    """The row of `hc ls --json` for a terminal: `short` of the core."""
+    status = t.get("status") or {}
+    row = {"address": t["address"], "name": t.get("name"), "agent": status.get("app") or "bash", "status": status.get("state"),
+           "state": t["state"], "turn": t.get("turn", 0), "cwd": t.get("cwd"), "where": t["labels"].get("where"),
+           "parent": t.get("parent")}
+    return {k: v for k, v in row.items() if v is not None}
+
+
 class FakeCore:
     """The terminals of a fake herdr-core and a log of each call."""
 
@@ -58,19 +69,32 @@ class FakeCore:
         self.calls = []
         self.list_all = list_all  # `hc ls` also lists the terminals that are not live
         self.timeout_get = set(timeout_get)  # `hc get` of these addresses times out
+        self.tab_names = None  # the tabs of a running Herdr app: {tab ID: name}
+        self.renames = []
+
+    def app(self, *args, timeout=None):
+        if self.tab_names is None:
+            return 127, None, "herdr-app not found in PATH"
+        if args == ("ls",):
+            held = lambda tab: [{"terminal": a} for a, t in self.terminals.items() if t["labels"].get("herdr.tab") == tab]
+            tabs = [{"id": k, "name": v, "terminals": held(k)} for k, v in self.tab_names.items()]
+            return 0, {"spaces": [{"id": "sp1", "tabs": tabs}]}, ""
+        self.renames.append(args)
+        return 0, {}, ""
 
     def __call__(self, *args, timeout=None):
         self.calls.append(args)
         if args[0] == "ls":
             want = [args[i + 1].split("=", 1) for i, a in enumerate(args) if a == "--label"]
-            shown = [{"address": a, "name": t.get("name")} for a, t in self.terminals.items()
+            # The nine fields of a real row, with no label and no creation time. A row leaves out an empty field.
+            shown = [listed_row(t) for t in self.terminals.values()
                      if (self.list_all or t["state"] == "live") and all(t["labels"].get(k) == v for k, v in want)]
             return 0, {"terminals": shown}, ""
         if args[0] == "get":
             if args[1] in self.timeout_get:
                 return 124, None, "timeout"
             t = self.terminals.get(args[1])
-            return (0, t, "") if t else (3, {"error": {"kind": "not_found"}}, "no terminal")
+            return (0, json.loads(json.dumps(t)), "") if t else (3, {"error": {"kind": "not_found"}}, "no terminal")
         if args[0] == "label":
             k, v = args[2].split("=", 1)
             if v:
@@ -109,6 +133,13 @@ class CoreCase(unittest.TestCase):
             patch.start()
             self.addCleanup(patch.stop)
 
+    @contextlib.contextmanager
+    def own_state(self, **case):
+        """A subtest with a state folder of its own: a record of one case never decides another one."""
+        with self.subTest(**case), tempfile.TemporaryDirectory(dir=self.home) as state, \
+                mock.patch.object(_common, "STATE_DIR", state):
+            yield
+
     def run_main(self, module, core, me, argv, err=None):
         """Run main() of a script on the core backend with `me` as the caller. Return (exit code, stdout).
 
@@ -121,10 +152,13 @@ class CoreCase(unittest.TestCase):
         out = io.StringIO()
         code = 0
         with mock.patch.dict(os.environ, env, clear=True), mock.patch.object(_common, "hc", core), \
-                mock.patch.object(_common, "detect_backend", lambda: found), \
+                mock.patch.object(_common, "detect_backend", lambda pid=None: found), \
                 mock.patch.object(sys, "argv", argv), contextlib.redirect_stdout(out), \
                 contextlib.redirect_stderr(err or io.StringIO()):
-            with mock.patch.object(module, "hc", core) if hasattr(module, "hc") else contextlib.nullcontext():
+            app = getattr(core, "app", FakeCore().app)  # never the app of this computer
+            with mock.patch.object(module, "hc", core) if hasattr(module, "hc") else contextlib.nullcontext(), \
+                    mock.patch.object(_common, "app", app), \
+                    mock.patch.object(module, "app", app) if hasattr(module, "app") else contextlib.nullcontext():
                 try:
                     module.main()
                 except SystemExit as exc:
@@ -145,6 +179,14 @@ class CoreCase(unittest.TestCase):
         herdr.assert_not_called()
         runs = core.did("run")
         return code, (runs[0] if runs else None)
+
+    def answered(self, core, answer):
+        """`core`, on which `answer(args, value)` can replace the JSON of a call."""
+        def hc(*args, timeout=None):
+            code, data, raw = core(*args, timeout=timeout)
+            return code, answer(args, data), raw
+        hc.terminals, hc.did, hc.app = core.terminals, core.did, core.app
+        return hc
 
 
 def label(run, key):
@@ -178,8 +220,8 @@ class ParallelLaunch(CoreCase):
                 with self.subTest(word=word, extra=extra), \
                         mock.patch.object(spawn, "role_models_in_force", lambda app: source):
                     core = FakeCore(me)
-                    self.assertIsNotNone(self.spawn_run(me, "reviewer", harness="pi", core=core, extra=extra,
-                                                        owner_word=word))
+                    code, _ = self.spawn_run(me, "reviewer", harness="pi", core=core, extra=extra, owner_word=word)
+                    self.assertEqual(code, 0)
                     record = _common.read_record(next(a for a in core.terminals if a != "t1"))
                     self.assertEqual((record["model"], record.get("native_model")), ("prov/m", flag))
                     self.assertEqual(record.get("role_models", {}).get("owner_word"), word)
@@ -330,18 +372,42 @@ class FirstUse(CoreCase):
         self.assertEqual(core.did("label"), [])
 
 
-    def test_the_first_run_in_the_first_tab_claims_coordinator_also_beside_a_coordinator(self):
-        core = FakeCore(terminal("t1", where="proj / 1"), terminal("t2", role="coordinator"))
+    def test_a_run_in_the_first_tab_claims_nothing_beside_a_live_coordinator(self):
+        label_only = terminal("t2", role="coordinator")
+        by_record = terminal("t2", where="proj / coordinator")
+        for case, other in (("label", label_only), ("record", by_record)):
+            with self.own_state(case=case):
+                core, err = FakeCore(terminal("t1", where="proj / coordinator"), other), io.StringIO()
+                if case == "record":
+                    _common.write_record("t2", _common.core_coordinator_record(other, "sp1"))
+                code, out = self.run_main(init, core, core.terminals["t1"], ["init.py"], err)
+                self.assertEqual(code, 0)
+                self.assertEqual((json.loads(out)["role"], json.loads(out)["claimed"]), (None, False))
+                self.assertIsNone(_common.read_record("t1"))
+                self.assertEqual(core.did("label"), [])
+                self.assertEqual((err.getvalue().count("\n"), "t2" in err.getvalue()), (1, True))
+        for bad in ({}, {"terminals": []}, {"terminals": [{"address": "t2"}]}):  # no list with this terminal
+            with self.own_state(answer=bad):
+                core = self.answered(FakeCore(terminal("t1", where="proj / 1"), label_only),
+                                     lambda args, data: bad if args[0] == "ls" else data)
+                self.assertEqual(self.run_main(init, core, core.terminals["t1"], ["init.py"])[0], 1)
+                self.assertIsNone(_common.read_record("t1"))
+
+    def test_a_run_in_the_first_tab_takes_over_an_ended_coordinator_beside_a_shell_and_repeats(self):
+        core = FakeCore(terminal("t1", where="proj / 1"), terminal("t2", role="coordinator", state="finished"),
+                        terminal("t3", where="proj / 1"), list_all=True)
         code, out = self.run_main(init, core, core.terminals["t1"], ["init.py"])
-        self.assertEqual(code, 0)
-        self.assertEqual((json.loads(out)["role"], json.loads(out)["claimed"]), ("coordinator", True))
+        self.assertEqual((code, json.loads(out)["role"], json.loads(out)["claimed"]), (0, "coordinator", True))
         self.assertEqual(_common.read_record("t1")["role"], "coordinator")
         self.assertIn(("label", "t1", "skill.role=coordinator"), core.did("label"))
+        core.terminals["t4"] = terminal("t4", role="coordinator")  # also a handoff successor beside its predecessor
+        code, out = self.run_main(init, core, core.terminals["t1"], ["init.py"])
+        self.assertEqual((code, json.loads(out)["role"], json.loads(out)["claimed"]), (0, "coordinator", False))
 
     def test_a_task_role_label_or_name_in_the_first_tab_is_never_claimed(self):
         for me in (terminal("t1", role="worker"), terminal("t1", name="proj-reviewer-2"),
                    terminal("t1", role=_common.RETIRED_ROLE), terminal("t1", where="proj / 2", role=_common.RETIRED_ROLE)):
-            with self.subTest(me=(me["name"] or me["labels"].get("skill.role"), me["labels"].get("where"))):
+            with self.own_state(me=(me["name"] or me["labels"].get("skill.role"), me["labels"].get("where"))):
                 core = FakeCore(me)
                 retired = _common.is_retired(me)
                 code, out = self.run_main(init, core, core.terminals["t1"], ["init.py"])
@@ -354,6 +420,278 @@ class FirstUse(CoreCase):
                 result = json.loads(out)
                 self.assertFalse(result["claimed"])
                 self.assertNotEqual(result["role"], "coordinator")
+
+
+RENAME = ("do", "tab.rename", "--id", "tb1", "--name", "coordinator")
+
+
+class SessionStart(CoreCase):
+    """init.py --session-start, which the start hooks of the harnesses call."""
+
+    def start(self, core, me="t1"):
+        err = io.StringIO()
+        found = json.loads(json.dumps(core.terminals[me]))
+        code, out = self.run_main(init, core, found, ["init.py", "--session-start", "1"], err)
+        self.assertEqual((code, out, err.getvalue()), (0, "", ""))
+        return core.did("label")
+
+    def test_the_first_tab_gets_the_record_the_label_and_the_tab_name_one_time(self):
+        core = FakeCore(terminal("t1"), terminal("t2", space="sp2", role="coordinator"), terminal("t3", role="worker"))
+        core.tab_names = {"tb1": "1", "tb2": "2"}
+        self.assertEqual(self.start(core), [("label", "t1", "skill.role=coordinator")])
+        record = _common.read_record("t1")
+        self.assertEqual((record["role"], record["workspace_id"]), ("coordinator", "sp1"))
+        self.assertEqual(core.renames, [RENAME])
+        core.terminals["t1"]["labels"]["where"], core.tab_names["tb1"] = "proj / coordinator", "coordinator"
+        self.assertEqual(len(self.start(core)), 1)
+        self.assertEqual(_common.read_record("t1"), record)
+        self.assertEqual(core.renames, [RENAME])
+
+    def test_no_claim_for_another_pane_or_beside_a_live_coordinator(self):
+        prompt = ["claude", "--append-system-prompt-file", "/state/herdr-skill/prompts/proj-worker-4.md"]
+        cases = {
+            "second coordinator": (terminal("t1"), terminal("t2", role="coordinator", where="proj / 2")),
+            "unread terminal": (terminal("t1"), terminal("t9")),
+            "other tab": (terminal("t1", where="proj / 2"),),
+            "task role": (terminal("t1", role="worker"),),
+            "role name": (terminal("t1", name="proj-reviewer-2"),),
+            "role name with a letter": (terminal("t1", name="proj-worker-a"),),
+            "retired": (terminal("t1", role=_common.RETIRED_ROLE),),
+            "task prompt": (dict(terminal("t1"), foreground={"argv": prompt}),),
+            "task prompt in a shell": (dict(terminal("t1"), argv=["sh", "-ic", " ".join(prompt)]),),
+            "no pane of the app": (terminal("t1", space=None, tab=None),),
+        }
+        for case, terminals in cases.items():
+            with self.own_state(case=case):
+                core = FakeCore(*terminals, timeout_get={"t9"})
+                core.tab_names = {"tb1": "1"}
+                self.assertEqual(self.start(core), [])
+                self.assertIsNone(_common.read_record("t1"))
+                self.assertEqual(core.renames, [])
+
+    def test_a_coordinator_that_ended_does_not_stop_the_claim(self):
+        core = FakeCore(terminal("t1"), terminal("t2", role="coordinator", state="finished"), list_all=True)
+        self.assertEqual(len(self.start(core)), 1)
+
+    def changed_by(self, call, change, count=1):
+        """A core on which `change(core)` happens at the end of the call number `count` that starts with `call`: its
+        answer shows the state before the change."""
+        core = FakeCore(terminal("t1"), terminal("t2", role="worker"))
+        core.tab_names = {"tb1": "1"}
+        seen = []
+
+        def hc(*args, timeout=None):
+            answer = core(*args, timeout=timeout)
+            if args[:len(call)] == call:
+                seen.append(args)
+                if len(seen) == count:
+                    change(core)
+            return answer
+        hc.terminals, hc.did, hc.app, hc.core = core.terminals, core.did, core.app, core
+        return hc
+
+    def test_a_change_of_the_caller_during_the_scan_or_the_last_list_stops_the_claim(self):
+        def labels(**new):
+            return lambda core: core.terminals["t1"]["labels"].update({k.replace("_", "."): v for k, v in new.items()})
+        prompt = {"argv": ["pi", "/state/prompts/proj-scout-1.md"]}
+        cases = {
+            "task role": labels(skill_role="worker"),
+            "retired": labels(skill_role=_common.RETIRED_ROLE),
+            "handoff": labels(skill_handoff="0" * 32),
+            "other space": labels(herdr_space="sp2"),
+            "other tab": labels(where="proj / 2"),
+            "task name": lambda core: core.terminals["t1"].update(name="proj-worker-a"),
+            "task prompt": lambda core: core.terminals["t1"].update(foreground=prompt),
+            "ended": lambda core: core.terminals["t1"].update(state="finished"),
+            "gone": lambda core: core.terminals.pop("t1"),
+        }
+        # During the scan, and during the last list: only a read of the caller after that list shows the second.
+        for (case, change), (call, count) in itertools.product(cases.items(), ((("get", "t2"), 1), (("ls",), 2))):
+            with self.own_state(case=case, after=call):
+                core = self.changed_by(call, change, count)
+                me = json.loads(json.dumps(core.terminals["t1"]))
+                self.assertEqual(self.run_main(init, core, me, ["init.py", "--session-start", "1"]), (0, ""))
+                self.assertEqual((core.did("label"), core.core.renames), ([], []))
+                self.assertIsNone(_common.read_record("t1"))
+
+    def test_a_coordinator_record_that_does_not_fit_changes_nothing(self):
+        cases = {  # the space of the record, more of the record, the terminal
+            "other space": ("sp2", {}, terminal("t1")),
+            "other space, with the label": ("sp2", {}, terminal("t1", role="coordinator")),
+            "handoff": ("sp1", {"handoff_attempt": "0" * 32}, terminal("t1")),
+            "task name": ("sp1", {}, terminal("t1", name="proj-worker-a")),
+            "other tab": ("sp1", {}, terminal("t1", where="proj / 2")),
+        }
+        for case, (space, more, me) in cases.items():
+            with self.own_state(case=case):
+                record = dict(_common.core_coordinator_record(me, space), **more)
+                _common.write_record("t1", record)
+                core = FakeCore(me)
+                core.tab_names = {"tb1": "1"}
+                self.assertEqual(self.start(core), [])
+                self.assertEqual((_common.read_record("t1"), core.renames), (record, []))
+
+    def test_a_place_that_comes_late_still_gives_the_claim_and_no_place_gives_none(self):
+        me = terminal("t1")
+        del me["labels"]["where"]
+        core = FakeCore(me)
+        with mock.patch.object(init, "START_SECONDS", 1):
+            self.assertEqual(self.start(core), [])
+        self.assertIsNone(_common.read_record("t1"))
+        late = self.changed_by(("get", "t1"), lambda core: core.terminals["t1"]["labels"].update(where="proj / 1"))
+        del late.terminals["t1"]["labels"]["where"]
+        found = json.loads(json.dumps(late.terminals["t1"]))
+        self.assertEqual(self.run_main(init, late, found, ["init.py", "--session-start", "1"]), (0, ""))
+        self.assertEqual(late.did("label"), [("label", "t1", "skill.role=coordinator")])
+
+    def test_an_answer_of_another_form_is_no_empty_space(self):
+        first = {"address": "t1", "state": "live"}
+        # A worker stops no claim, so only the missing field does.
+        without = lambda key: {k: v for k, v in terminal("t2", role="worker").items() if k != key}
+        cases = {  # the answer of `hc ls`, or of `hc get` of the other terminal
+            "no list": ("ls", {}), "null": ("ls", {"terminals": None}), "empty": ("ls", {"terminals": []}),
+            "no object": ("ls", []), "rows of another form": ("ls", {"terminals": [first, {"id": "t2"}]}),
+            "without the caller": ("ls", {"terminals": [{"address": "t3", "state": "live"}]}),
+            "a terminal of another form": ("get", {}), "no labels": ("get", without("labels")),
+            "no creation time": ("get", without("created_ms")),
+        }
+        for case, (call, bad) in cases.items():
+            with self.own_state(case=case):
+                core = self.answered(FakeCore(terminal("t1"), terminal("t2", role="worker")),
+                                     lambda args, data: bad if args[0] == call and args[1] != "t1" else data)
+                self.assertEqual(self.start(core), [])
+                self.assertIsNone(_common.read_record("t1"))
+
+    def test_a_list_that_changes_after_the_scan_stops_the_claim(self):
+        def successor(core):
+            core.terminals["t3"] = terminal("t3", role="coordinator")
+            core.terminals["t2"]["labels"]["skill.role"] = _common.RETIRED_ROLE
+
+        def by_hand(core):
+            _common.write_record("t2", _common.core_coordinator_record(core.terminals["t2"], "sp1"))
+
+        def label_alone(core):  # role_set.py sets the label first; t2 can have the record of its old role
+            core.terminals["t2"]["labels"]["skill.role"] = "coordinator"
+
+        def label_beside_a_record(core):
+            by_hand(core)
+            _common.write_record("t2", dict(_common.read_record("t2"), role="worker"))
+            label_alone(core)
+        for case, change in {"new terminal": successor, "claim by hand": by_hand, "label": label_alone,
+                             "label beside a task record": label_beside_a_record}.items():
+            for call in (("ls",), ("get", "t2")):
+                with self.own_state(case=case, after=call):
+                    core = self.changed_by(call, change)
+                    self.assertEqual(self.start(core), [])
+                    self.assertIsNone(_common.read_record("t1"))
+
+    def test_a_second_start_during_a_claim_waits_and_does_not_claim(self):
+        def second(core):
+            with mock.patch.object(init, "START_SECONDS", 1):
+                self.assertEqual(self.start(core, "t3"), [])
+        core = self.changed_by(("get", "t2"), second)
+        core.terminals["t3"] = terminal("t3")
+        self.assertEqual(self.start(core), [("label", "t1", "skill.role=coordinator")])
+
+    def test_a_run_by_hand_and_a_session_start_at_the_same_moment_give_one_role(self):
+        core, write = FakeCore(terminal("t1"), terminal("t3")), _common.write_record
+
+        def late(address, record):  # the other start runs whole, directly before the write of the run by hand
+            if address == "t1":
+                with mock.patch.object(init, "START_SECONDS", 1):
+                    self.start(core, "t3")
+            write(address, record)
+        me = json.loads(json.dumps(core.terminals["t1"]))
+        with mock.patch.object(init, "write_record", late):
+            self.assertEqual(self.run_main(init, core, me, ["init.py"])[0], 0)
+        self.assertEqual(core.did("label"), [("label", "t1", "skill.role=coordinator")])
+        self.assertIsNone(_common.read_record("t3"))
+
+    def test_a_run_by_hand_claims_nothing_when_its_terminal_changes_before_the_write(self):
+        def labels(**new):
+            return lambda core: core.terminals["t1"]["labels"].update({k.replace("_", "."): v for k, v in new.items()})
+        cases = {
+            "task role": labels(skill_role="worker"), "role of another program": labels(skill_role="observer"),
+            "handoff": labels(skill_handoff="0" * 32), "other space": labels(herdr_space="sp2"),
+            "other tab": labels(herdr_tab="tb9"), "other generation": lambda core: core.terminals["t1"].update(created_ms=1),
+        }
+        for case, change in cases.items():
+            with self.own_state(case=case):
+                core, err = self.changed_by(("ls",), change, 2), io.StringIO()
+                me = json.loads(json.dumps(core.terminals["t1"]))
+                code, out = self.run_main(init, core, me, ["init.py"], err)
+                self.assertEqual((code, json.loads(out)["role"], json.loads(out)["claimed"]), (0, None, False))
+                self.assertEqual((core.did("label"), core.core.renames), ([], []))
+                self.assertIsNone(_common.read_record("t1"))
+                self.assertIn("claimed nothing", err.getvalue())
+
+    def test_a_held_lock_stops_only_a_start_in_the_same_space(self):
+        core = FakeCore(terminal("t1"), terminal("t2", space="sp2"))
+        with _common.locked_file(_common.ledger_dir("sp1"), "coordinator-claim.lock", "lock", 0), \
+                mock.patch.object(init, "START_SECONDS", 1):
+            self.assertEqual(self.start(core), [])
+            self.assertEqual(self.start(core, "t2"), [("label", "t2", "skill.role=coordinator")])
+
+    def test_a_failed_label_comes_at_the_next_start(self):
+        core = FakeCore(terminal("t1"))
+        broken = lambda *a, timeout=None: (124, None, "timeout") if a[0] == "label" else core(*a, timeout=timeout)
+        code, out = self.run_main(init, broken, core.terminals["t1"], ["init.py", "--session-start", "1"])
+        self.assertEqual((code, out), (0, ""))
+        record = _common.read_record("t1")
+        self.assertEqual(self.start(core), [("label", "t1", "skill.role=coordinator")])
+        self.assertEqual(_common.read_record("t1"), record)
+
+
+class SessionStartProcess(unittest.TestCase):
+    """The real script with a stand-in for herdr-core on files."""
+
+    def machine(self, core):
+        tmp = tempfile.TemporaryDirectory(prefix="herdr-start-test-")
+        self.addCleanup(tmp.cleanup)
+        for name, text in (("herdr-core", core), ("herdr-app", "#!/bin/sh\nexit 1\n")):
+            with open(os.path.join(tmp.name, name), "w") as f:
+                f.write(text)
+            os.chmod(os.path.join(tmp.name, name), 0o700)
+        return tmp.name
+
+    def start(self, folder, address):
+        env = {k: v for k, v in os.environ.items() if k not in ("HERDR_ENV", "HERDR_PANE_ID")}
+        env.update(PATH=folder + os.pathsep + env["PATH"], HOME=folder, HC_TERMINAL_ID=address,
+                   HERDR_SKILL_STATE_DIR=os.path.join(folder, "state"))
+        return subprocess.Popen([sys.executable, os.path.join(SKILL, "scripts", "init.py"), "--session-start", str(os.getpid())],
+                                env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+
+    def test_the_time_limit_ends_the_script_with_exit_0_and_ends_its_child(self):
+        folder = self.machine('#!/bin/sh\necho $$ > "${0%/*}/pid"\nexec sleep 60\n')
+        run = self.start(folder, "t1")
+        self.assertEqual((run.communicate(timeout=30)[0], run.returncode), (b"", 0))
+        with open(os.path.join(folder, "pid")) as f, self.assertRaises(ProcessLookupError):
+            os.kill(int(f.read()), 0)
+
+
+class TabName(CoreCase):
+    def test_a_coordinator_names_only_the_first_tab_that_shows_its_place(self):
+        cases = [  # the label `where`, the tabs of the app, the role before, the renames
+            ("proj / 1", {"tb1": "1"}, None, [RENAME]),
+            ("proj / 1", {"tb1": "1"}, "coordinator", [RENAME]),
+            ("proj / 1", {"tb1": "1"}, "worker", []),
+            ("proj / 1", {"tb1": "plans"}, "coordinator", []),  # the label is old
+            ("proj / plans", {"tb1": "plans"}, "coordinator", []),
+            ("proj / 42", {"tb1": "42"}, "coordinator", []),  # a name that somebody gave
+            ("proj / 1", {"tb2": "plans", "tb1": "1"}, "coordinator", []),
+            ("proj / 1", {"tb2": "1"}, None, []),  # an app that does not show this tab
+            ("proj / 1", None, None, []),
+        ]
+        for where, tabs, role, want in cases:
+            with self.subTest(where=where, tabs=tabs, role=role):
+                core = FakeCore(terminal("t1", where=where, role=role))
+                core.tab_names = tabs
+                if role == "coordinator":
+                    _common.write_record("t1", _common.core_coordinator_record(core.terminals["t1"], "sp1"))
+                code, _ = self.run_main(init, core, core.terminals["t1"], ["init.py"])
+                self.assertEqual((code, core.renames), (0, want))
+                if os.path.exists(_common.record_path("t1")):
+                    os.remove(_common.record_path("t1"))
 
 
 class StartupQuestion(CoreCase):
@@ -374,7 +712,7 @@ class StartupQuestion(CoreCase):
     def test_stderr_ends_with_the_screen_of_the_new_terminal(self):
         core = FakeCore(terminal("t1"))
         plain = core.__call__
-        core_call = lambda *a, timeout=None: (0, None, self.QUESTION) if a[0] == "read" else plain(*a, timeout=timeout)
+        core_call = lambda *a, timeout=None: (0, {"text": self.QUESTION}, "") if a[0] == "read" else plain(*a, timeout=timeout)
         err = self.run_blocked(core_call)
         self.assertTrue(err.rstrip().endswith(self.QUESTION))
         self.assertLess(err.index("startup question"), err.index(self.QUESTION))

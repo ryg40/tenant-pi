@@ -16,7 +16,9 @@ add to codemode. The script recommends only. It creates no script, no skill and 
 
 Privacy: a unit is a shape. The report holds no argument value, no option value, no value of an
 environment assignment, no inline code, no tool output and no message text. Each text that comes
-from a command passes scrub(), which replaces a credential-shaped part with <redacted>.
+from a command passes scrub(), which replaces a credential-shaped part with <redacted> and a line with
+an option or a key of a secret with <line left out: may hold a secret>. scrub() can miss a secret, for example one
+with no password word before it.
 
 Read-only on the session files. No network. Exit code: 0 report written, 1 error, 2 usage or the
 skill-doctor scripts are missing, 3 no session in the window. Python 3.9+, stdlib only.
@@ -85,16 +87,34 @@ WRAPPER_WITH_VALUE = {"timeout"}
 # Options of a wrapper such as sudo, env or nice that take the next word as their value.
 WRAPPER_VALUE_OPTIONS = {"-u", "-g", "-n", "-C", "-D", "-k", "-p", "-h", "-s"}
 
-SECRET_NAME = (r"[A-Za-z0-9_.-]*(?:token|secret|passw(?:or)?d|pwd|api[_-]?key|apikey|auth|credential|bearer"
-               r"|private[_-]?key|cookie)[A-Za-z0-9_.-]*")
+# Each rule tries a long run of name characters one time, at its start: a new try at each character takes minutes.
+SECRET_NAME = (r"(?<![A-Za-z0-9_.-])(?=[A-Za-z0-9_.-]*?(?:token|secret|pass(?:w(?:or)?d|phrase)|pwd|api[_-]?key"
+               r"|access[_-]?key|auth(?!or(?!iz))|credential|bearer|private[_-]?key|cookie))[A-Za-z0-9_.-]+")
+# What can have a secret value: an option, but not --no-auth and not a folder such as /-home-me-token; a name before a
+# separator, a quoted text or "is", also with a few words between; a password before any word; a name that is itself a
+# value, as in `name: DB_PASSWORD` before `value:`; a name in capitals with an underscore before any word, as in
+# `ENV API_KEY value`.
+SECRET_KEY = re.compile(
+    r"(?i)(?<!/)(?=-)(?!--no-)" + SECRET_NAME
+    + r"|(?:" + SECRET_NAME + r"|\b(?:api|private) key)(?:[ \t]+\w+){0,4}?"
+    + r"(?:[^\w\n]*?[:=|<>(]|[\"'`]\s*,|[\"'`]?\s+(?:is\b|(?=[\"'`])))"
+    + r"|(?<!--no-)(?:passw(?:or)?d|passphrase|access[_-]?key)[\"'`*]*\s[^\w\n]*(?=\w)"
+    + r"|(?<![A-Za-z0-9_.-])(?-i:(?=[A-Z0-9]*_[A-Z0-9_]*[ \t]+\S))" + SECRET_NAME
+    + r"|\b(?:name|key|type|id)\\*[\"']?\s*[:=]\s*\\*[\"']?" + SECRET_NAME)
+LEFT_OUT = "<line left out: may hold a secret>"
+LINE_END = re.compile(r"(\r\n|\r|\n)")
+JSON_LINE_END = re.compile(r"((?<!\\)(?:\\\\)*\\n)")
+INDENT = re.compile(r"(?:\s|\\t)*(?:- +)*")
+HEREDOC = re.compile(r"<<-?\s*\\?[\"']?(\w+)")
+CONTRACTION = re.compile(r"(?<=\w)'(?=(?:s|t|re|ve|ll|d|m)\b)")
+QUOTE_OR_BRACKET = re.compile(r"\"\"\"|\'\'\'|[\"'`()\[\]{}]")
 SCRUB_RULES = (
     (re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|\Z)"), "<redacted>"),
     (re.compile(r"(?i)\b(bearer|basic)\s+[A-Za-z0-9._~+/=-]{8,}"), r"\1 <redacted>"),
-    (re.compile(r"(?i)([a-z][a-z0-9+.-]*://)[^/\s:@]+:[^/\s@]+@"), r"\1<redacted>@"),
-    (re.compile(r"(?i)(" + SECRET_NAME + r")(\s*[=:]\s*)(\"[^\"]*\"|'[^']*'|[^\s/]+)"), r"\1\2<redacted>"),
+    (re.compile(r"(://)[^/\s:@]*:[^/\s@]+@"), r"\1<redacted>@"),
     (re.compile(r"\b(?:sk|pk|rk)[-_][A-Za-z0-9_-]{16,}|\bgh[pousr]_[A-Za-z0-9]{20,}|\bgithub_pat_\w{20,}"
-                r"|\bglpat-[\w-]{16,}|\bxox[abeprs]-[\w-]{10,}|\b(?:AKIA|ASIA)[0-9A-Z]{16}\b"
-                r"|\beyJ[\w-]{8,}\.[\w-]{8,}(?:\.[\w-]+)?"), "<redacted>"),
+                r"|\bglpat-[\w-]{16,}|\bxox[abeprs]-[\w-]{10,}|\b(?:AKIA|ASIA)[0-9A-Z]{16}\b"), "<redacted>"),
+    (re.compile(r"(?<![\w-])(?=[\w-]+\.[\w-]{8})([\w-]*?\b)eyJ[\w-]{8,}\.[\w-]{8,}(?:\.[\w-]+)?"), r"\1<redacted>"),
     (re.compile(r"\b[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\b"), "<redacted>"),
 )
 RANDOM_RUN = re.compile(r"[A-Za-z0-9]{16,}")
@@ -105,16 +125,82 @@ def looks_random(run):
     return sum(character.isdigit() for character in run) >= 2 and sum(character.isalpha() for character in run) >= 2
 
 
+def text_lines(text):
+    """(line, its end, whether it is a part of a JSON line) of each line. In JSON on one line, \\n ends a line too."""
+    for line, end in zip(*[iter(LINE_END.split(text) + [""])] * 2):
+        try:
+            inside = "\\n" in line and json.loads(line) is not None
+        except (ValueError, RecursionError):
+            inside = False
+        parts = JSON_LINE_END.split(line) if inside else [line]
+        yield from ((part, mark, inside) for part, mark in zip(parts[::2], parts[1::2] + [end]))
+
+
+def read_on(states, line):
+    """The states after `line`: (whether a backslash hides a quote, the open quote) and the number of open brackets."""
+    after = {}
+    for (escapes, quote), depth in states.items():
+        for sign in QUOTE_OR_BRACKET.findall(re.sub(r"\\.", "", line) if escapes else line):
+            if quote:
+                quote = "" if sign.startswith(quote) else quote
+            elif sign in "([{":
+                depth += 1
+            elif sign in ")]}":
+                depth = max(0, depth - 1)
+            else:
+                quote = sign
+        after[escapes, quote] = max(depth, after.get((escapes, quote), 0))
+    return after
+
+
 class Scrubber:
-    """The one gate for a text that comes from a command. It counts each replacement."""
+    """The one gate for a text that comes from a command. It counts each replacement and each line left out."""
 
     def __init__(self):
-        self.count = 0
+        self.count = self.lines = 0
+
+    def leave_out(self, text):
+        """The text with a marker for each line that can hold a secret value, and for the lines where it can go on.
+
+        It does not look for the end of the value in its line. The value goes on after an open quote or bracket, a
+        line that ends too early, in a heredoc and in lines with a deeper indent."""
+        kept, states, indent, tag, more = [], {}, sys.maxsize, "", False
+        for line, end, inside in text_lines(text):
+            keys, blank, width = list(SECRET_KEY.finditer(line)), not line.strip(), INDENT.match(line).end()
+            goes_on = tag or more or any(quote or depth for (_, quote), depth in states.items())
+            if not (keys or goes_on or width > indent and not blank):
+                kept.append(line + end)
+                if not blank:
+                    states, indent = {}, sys.maxsize
+                continue
+            self.lines += 1
+            if kept and kept[-1].startswith(LEFT_OUT):
+                kept.pop()
+            kept.append(LEFT_OUT + end)
+            states = read_on(states, line)
+            tag = "" if line.strip() == tag else tag
+            more = blank and more or line.rstrip().endswith(("\\", "+", "^"))
+            if keys:
+                key, before = keys[0], line[:keys[0].start()]
+                if inside and not re.search(r"(?<!\\)\"", line[key.start():]):  # one JSON string: begin after its quote
+                    before = re.split(r"(?<!\\)\"", before)[-1]
+                fresh, values = {(True, ""): 0, (False, ""): 0}, {}
+                ends = [found.end() for found in keys] + [len(line)]
+                for start, stop in zip(ends, ends[1:]):  # the value of each key can go on in the next lines
+                    values = read_on({**fresh, **values}, line[start:stop])
+                for found in (read_on(fresh, CONTRACTION.sub("", before) + line[key.start():]), values):
+                    for state, depth in found.items():
+                        states[state] = max(depth, states.get(state, 0))
+                indent = min(indent, width)
+                tag = tag or (found[1] if (found := HEREDOC.search(line)) else "")
+                more = more or not re.search(r"\w", line[ends[-2]:]) and not line.rstrip().endswith(".")
+        return "".join(kept)
 
     def __call__(self, text):
         for pattern, replacement in SCRUB_RULES:
             text, found = pattern.subn(replacement, text)
             self.count += found
+        text = self.leave_out(text)  # after the rules above: they know a whole key block
 
         def random_run(match):
             if not looks_random(match.group(0)):
@@ -350,7 +436,9 @@ class Shapes:
         while index < len(rest) and len(shape) <= depth:
             text, quoted = rest[index]
             if not quoted and text.startswith("-"):
-                index += 1 if text in FLAGS or "=" in text else 2
+                # An option before another option has no value: the word after --password is no subcommand.
+                following = rest[index + 1][0] if index + 1 < len(rest) else ""
+                index += 1 if text in FLAGS or "=" in text or following.startswith("-") else 2
             elif not quoted and SUBCOMMAND_WORD.fullmatch(text):
                 shape.append(text)
                 index += 1
@@ -621,7 +709,7 @@ def build_report(args, units, totals, scrub, scripts_dir, home):
         "plain_commands": sorted((row for row in rows if row["kind"] == "command" and row["recommendation"] == "none"
                                   and row["shape"] != "<cmd>"), key=lambda row: -row["uses"])[:15],
         "saved_scripts_unused": unused,
-        "redactions": scrub.count,
+        "redactions": scrub.count, "lines_left_out": scrub.lines,
     }
 
 
@@ -639,7 +727,8 @@ def render(report):
         f"{report['window_days']} days ({', '.join(f'{HARNESS_NAMES[key]} {value}' for key, value in sessions.items())}) |",
         f"| Shell calls | {report['shell_calls']} (not parsed: {report['shell_calls_not_parsed']}) |",
         f"| Script folder | {cell(report['scripts_dir'])} ({report['scripts_saved']} scripts) |",
-        f"| Redactions | {report['redactions']} |", "",
+        f"| Redactions | {report['redactions']} |",
+        f"| Lines left out | {report['lines_left_out']} |", "",
         "## Candidates", "",
     ]
     if report["candidates"]:
@@ -715,7 +804,8 @@ def main():
         return 1
     print(f"report: {out / 'report.md'}")
     print(f"sessions read: {sum(totals['sessions'].values())}; shell calls: {totals['calls']}; "
-          f"candidates: {report['candidates_total']}; redactions: {scrub.count}")
+          f"candidates: {report['candidates_total']}; redactions: {scrub.count}; "
+          f"lines left out: {scrub.lines}")
     for row in report["candidates"][:5]:
         print(f"- {row['recommendation']}: {row['kind']} {row['shape']} ({row['uses']} uses, {row['sessions']} sessions)")
     return 0

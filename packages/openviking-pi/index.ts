@@ -1,4 +1,4 @@
-// The tenant-pi kit changed this file: User-only recall and the MCP tool filter. See README.md.
+// The tenant-pi kit changed this file: User-only recall, the MCP tool filter and its session-history note. See README.md.
 /**
  * Pi OpenViking Extension
  *
@@ -23,7 +23,7 @@ import { RecallLedger } from "./lib/recall-ledger.mjs";
 import { isBypassed } from "./shared/session-model.mjs";
 import { guardVikingUriToolCall, noticeVikingUriToolResult } from "./lib/uri-guard-adapter.mjs";
 import { createMcpBridge, DEFAULT_HANDSHAKE_BUDGET_MS } from "./lib/mcp-bridge.mjs";
-import { registerMcpTools } from "./tools.js";
+import { registerMcpTools, toolAllowlist } from "./tools.js";
 import { createTakeoverManager } from "./takeover.js";
 import { HANDLER_BUDGET_MS, estimatePayloadTokens, type SyncBranchResult } from "./lib/takeover-core.mjs";
 import { createSealHandlers, createSealPost } from "./lib/seal-adapter.mjs";
@@ -60,8 +60,8 @@ export default async function (pi: ExtensionAPI) {
   const mcpEnabled = (config as any).mcpEnabled !== false;
 
   // What the flow is run with. Takeover owns the commits and the context after
-  // a compaction when it is on (a 0 threshold turns the server's auto-commit off); without tools the session-history note would
-  // name a tool the model does not have.
+  // a compaction when it is on (a 0 threshold turns the server's auto-commit off); without tools, or with
+  // a tool list that leaves session_history out, the session-history note would name a tool the model does not have.
   // The keyword rule of the local fork is per turn and runs in `decode`, so the
   // flow must not apply its own rule, which keeps or drops a whole batch.
   const flowCfg = {
@@ -70,7 +70,7 @@ export default async function (pi: ExtensionAPI) {
     ...(config.takeoverEnabled
       ? { resumeArchiveInject: false, commitTokenThreshold: 0, commitIdleSeconds: 0 }
       : {}),
-    ...(mcpEnabled ? {} : { sessionHistoryPointer: false }),
+    ...(mcpEnabled && (toolAllowlist()?.has("session_history") ?? true) ? {} : { sessionHistoryPointer: false }),
   };
 
   const host = {

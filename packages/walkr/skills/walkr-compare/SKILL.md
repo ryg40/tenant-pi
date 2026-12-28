@@ -133,7 +133,7 @@ Exit 1 with "Invalid Compare arguments." and a line that HOST has a `walkr-compa
 
 ### Optional Sheprd link
 
-Sheprd is a separate tool that receives Walkr page URLs; the kit neither installs nor requires it.
+The kit no longer tests Sheprd, a separate tool that receives Walkr page URLs. The link is off by default.
 Only when `create` printed `"sheprd": "connected"`: that status means the link command exited with code 0, not that Walkr checked the page display.
 Give the URL and, after the outcome, run `{{LOCAL_COMPARE_COMMAND}} close`.
 Not verified: Sheprd shows the page in its Walkr section or keeps it open after disconnect.

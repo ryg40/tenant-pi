@@ -76,8 +76,8 @@ SUBAGENT_CONTEXT_RE = re.compile(
     re.I,
 )
 
-# Dummies report patterns: a port of the reader `packages/tenantext/extensions/next-prompt/report.ts` (REPORT.md
-# section 6 and DETAILED.md section 3). `_S` and `_DOT` are the JavaScript `\S` and `.`, so both readers give the same
+# Dummies report patterns: a port of the reader `packages/tenantext/extensions/next-prompt/report.ts` (SYNTAX.md
+# of the dummies skill). `_S` and `_DOT` are the JavaScript `\S` and `.`, so both readers give the same
 # class. Travelr returns no actions, so it needs no warning check.
 _S = '[^\t\n\x0b\x0c\r \xa0  -     　﻿]'
 _DOT = '[^\n\r  ]'
@@ -89,16 +89,16 @@ COMPACT_ITEM_RE = re.compile(
     rf'^- \*\*\[([1-9][0-9]*)\]\*\* (?:Done|Failed|Unverified|Running|Blocked|Proposal|Needs approval|Retired): {_TEXT}\Z')
 COMPACT_WARNING_RE = re.compile(rf'^\*\*Warning:\*\* {_TEXT}\Z')
 COMPACT_NEXT_RE = re.compile(r'^\*\*Next:\*\*\Z')
-COMPACT_ACTION_RE = re.compile(rf'^- \*\*\[([a-z]+)\]\*\* (?:Agent|Owner decides|Owner)(?:, [^:]+)?: {_TEXT}\Z')
+COMPACT_ACTION_RE = re.compile(rf'^- \*\*\[([a-z]+)\]\*\* (?:Agent|Owner decides|Owner)(?:, (?:[^:]|(?<=[0-9]):(?=[0-9]))+)?: {_TEXT}\Z')
 CONTEXT_RE = re.compile(rf'^ {{4}}- ({_TEXT})\Z')
 COMPACT_NONE_RE = re.compile(rf'^\*\*Next:\*\* None\. {_TEXT}\Z')
 DETAILED_HEADING_RE = re.compile(rf'^## {_S}')
-DETAILED_ACTION_RE = re.compile(rf'^- \*\*\[([A-Z]+)\]\*\* (?:Agent|Owner decides|Owner)(?:, [^:]+)?: {_TEXT}\Z')
+DETAILED_ACTION_RE = re.compile(rf'^- \*\*\[([A-Z]+)\]\*\* (?:Agent|Owner decides|Owner)(?:, (?:[^:]|(?<=[0-9]):(?=[0-9]))+)?: {_TEXT}\Z')
 DETAILED_NONE_RE = re.compile(rf'^None\. {_TEXT}\Z')
 DETAILED_ADDED_RE = re.compile(rf'^added: {_S}')
-OWNER_ACTION_RE = re.compile(rf'^- \*\*\[([A-Z]+)\]\*\* (?:\*[^:*]+:\* )?(?:Decide|Do): {_TEXT}\Z')
+OWNER_ACTION_RE = re.compile(rf'^- \*\*\[([A-Z]+)\]\*\* (?:\*(?:[^:*]|(?<=[0-9]):(?=[0-9]))+:\* )?(?:Decide|Do): {_TEXT}\Z')
 AGENT_ACTION_RE = re.compile(
-    rf'^- \*\*\[([A-Z]+)\]\*\* (?:\*[^:*]+:\* )?(?!\*|(?:Agent|Owner decides|Owner|Decide|Do)[:,]){_TEXT}\Z')
+    rf'^- \*\*\[([A-Z]+)\]\*\* (?:\*(?:[^:*]|(?<=[0-9]):(?=[0-9]))+:\* )?(?!\*|(?:Agent|Owner decides|Owner|Decide|Do)[:,]){_TEXT}\Z')
 ROW_START_RE = re.compile(r'^- \*\*\[[A-Z]+\]\*\*(?= )')
 # A list line that looks like an action row, also with a wrong label or leading spaces: after the last block of
 # syntax 2 it makes the report ambiguous.
@@ -126,7 +126,7 @@ REFLOG_DATE_RE = re.compile(r'@\{([^}]+)\}')
 # ---------------------------------------------------------------------------
 # Fallback credential detector copied from
 # packages/tenantext/skills/coordinator-skills/dummies/scripts/page.py
-# (lines 90-161 and function credential lines 441-447).
+# (the part "the first guard against a credential" and the function credential).
 # ---------------------------------------------------------------------------
 _PASSWORD_WORDS = frozenset(('pass' + 'word', 'passwd', 'passphrase'))
 _KEY_WORDS = frozenset(('secret', 'tok' + 'en', 'bear' + 'er', 'apikey'))
@@ -525,7 +525,7 @@ def resolve_repo(cwd):
     """Resolve `cwd` to (main_root, repo_name, has_git, worktree_paths).
 
     Copied rule from packages/tenantext/skills/coordinator-skills/dummies/scripts/dummies_lib.py
-    (project_slug): a worktree resolves to its main checkout via `git rev-parse --git-common-dir`.
+    (main_checkout): a worktree resolves to its main checkout via `git rev-parse --git-common-dir`.
     """
     raw_cwd = str(cwd or os.getcwd())
     abs_cwd = os.path.realpath(raw_cwd) if os.path.exists(raw_cwd) else os.path.abspath(raw_cwd)

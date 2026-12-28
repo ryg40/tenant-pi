@@ -55,9 +55,9 @@ const URL_TAIL = /[?!.,:;*_'"~&]/
 const WORD = /[\p{L}\p{N}]/u
 
 // From extensions/next-prompt/report.ts: the standalone plugin cannot import files outside claude-code/.
-const ACTION = /^- \*\*\[([a-z]+)\]\*\* (Agent|Owner decides|Owner)(?:, ([^:]+))?: (\S(?:.*\S)?)$/
-const OWNER_ACTION = /^- \*\*\[([A-Z]+)\]\*\* (?:\*([^:*]+):\* )?(Decide|Do): (\S(?:.*\S)?)$/
-const AGENT_ACTION = /^- \*\*\[([A-Z]+)\]\*\* (?:\*([^:*]+):\* )?(?!\*|(?:Agent|Owner decides|Owner|Decide|Do)[:,])(\S(?:.*\S)?)$/
+const ACTION = /^- \*\*\[([a-z]+)\]\*\* (Agent|Owner decides|Owner)(?:, ((?:[^:]|(?<=[0-9]):(?=[0-9]))+))?: (\S(?:.*\S)?)$/
+const OWNER_ACTION = /^- \*\*\[([A-Z]+)\]\*\* (?:\*((?:[^:*]|(?<=[0-9]):(?=[0-9]))+):\* )?(Decide|Do): (\S(?:.*\S)?)$/
+const AGENT_ACTION = /^- \*\*\[([A-Z]+)\]\*\* (?:\*((?:[^:*]|(?<=[0-9]):(?=[0-9]))+):\* )?(?!\*|(?:Agent|Owner decides|Owner|Decide|Do)[:,])(\S(?:.*\S)?)$/
 
 function actionLabel(row: string): string | undefined {
   return (ACTION.exec(row) ?? OWNER_ACTION.exec(row) ?? AGENT_ACTION.exec(row))?.[1]

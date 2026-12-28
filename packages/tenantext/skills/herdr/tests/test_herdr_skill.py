@@ -213,8 +213,8 @@ class ModelDefaults(IsolatedConfig):
             results[role] = json.loads(out.getvalue())
         self.assertEqual(results["scout"]["model_source"], "models.json")
         self.assertEqual(err.getvalue().strip(), "model: example-alias (from models.json)")
-        self.assertEqual((results["scout"]["session_env"], results["coordinator"]["session_env"]),
-                         ({"OPENVIKING_RECALL_COMPRESS": "off"}, {}))
+        self.assertEqual([results[role]["session_env"].get("OPENVIKING_RECALL_COMPRESS") for role in ("scout", "coordinator")],
+                         ["off", None])
 
 
 class Launch(IsolatedConfig):
@@ -269,11 +269,43 @@ class Launch(IsolatedConfig):
                 r = spawn.resolve(opts(harness=harness, role=role), CFG)
                 args = spawn.native_args(r, CFG, False, f"t-{role}-1", write=False)
                 flag, tools = desktop[harness]
-                if r["access"] == "read":
-                    self.assertEqual(args[args.index(flag) + 1], tools, (harness, role))
-                for other in ("--exclude-tools", "--disallowedTools", "--no-skills", "--strict-mcp-config"):
-                    if other != flag or r["access"] != "read":
-                        self.assertNotIn(other, args, (harness, role))
+                removed = args[args.index(flag) + 1] if flag in args else None
+                if harness == "pi":
+                    self.assertEqual(removed, tools if r["access"] == "read" else None, role)
+                else:
+                    names = set((removed or "").split())
+                    self.assertEqual(tools in names, r["access"] == "read", role)
+                    self.assertFalse(names & {"Edit", "Write", "NotebookEdit", "WebSearch", "WebFetch"}, role)
+                for other in {"--exclude-tools", "--disallowedTools", "--no-skills", "--strict-mcp-config"} - {flag}:
+                    self.assertNotIn(other, args, (harness, role))
+
+    @full_edition
+    def test_only_a_coordinator_keeps_the_tool_of_loop(self):
+        def removed(role, *extra, **options):
+            r = spawn.resolve(opts(harness="claude", role=role, model="opus", **options), CFG)
+            _, args, _ = spawn.build_command(r, CFG, f"t-{role}-1", None, extra=extra, write=False)
+            return " ".join(args[i + 1] for i, arg in enumerate(args) if arg == "--disallowedTools").split()
+        self.assertNotIn("ScheduleWakeup", removed("coordinator"))
+        self.assertIn("ScheduleWakeup", removed("worker"))
+        # A list of the caller gives the unused tools back, and never the edit tools of a strict read role.
+        back = removed("reviewer", "--disallowedTools", "", strict=True)
+        self.assertNotIn("ScheduleWakeup", back)
+        self.assertIn("Edit", back)
+
+    def test_a_start_variable_of_the_caller_wins_and_an_inherited_kit_value_does_not(self):
+        key = "OPENVIKING_PI_TOOLS"
+
+        def value(role, **caller):
+            with mock.patch.dict(os.environ, caller):
+                if not caller:
+                    os.environ.pop(key, None)
+                return spawn.session_env(spawn.resolve(opts(harness="pi", role=role), CFG))[key]
+        coordinator, worker = value("coordinator"), value("worker")
+        self.assertNotEqual(coordinator, worker)
+        for given in ("", "find,write"):
+            self.assertEqual(value("worker", **{key: given}), given)
+        # A worker of a Pi coordinator inherits the list of the coordinator and must not get its write tools.
+        self.assertEqual(value("worker", **{key: coordinator}), worker)
 
     @full_edition
     def test_each_claude_session_starts_in_auto_mode(self):
@@ -510,7 +542,7 @@ def run_ask(path, status="idle"):
 
     out = io.StringIO()
     with mock.patch.multiple(ask, require_herdr_env=lambda: None, ensure_layout=lambda quiet: None,
-                             agent_info=lambda target: info, herdr=herdr), \
+                             agent_info=lambda target: info, herdr=herdr, screen_tail=lambda target: ""), \
             mock.patch.object(ask.time, "sleep", lambda s: None), \
             mock.patch.object(sys, "argv", ["ask.py", "proj-worker-1", "--text", "do the task"]), \
             mock.patch.dict(os.environ, {"HERDR_PANE_ID": "p-1"}), contextlib.redirect_stdout(out):

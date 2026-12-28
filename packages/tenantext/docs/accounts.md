@@ -1,6 +1,6 @@
 # Accounts on this host
 
-`tenant-pi account` shows the saved logins and the active accounts for new sessions and [Herdr Role models](role-set.md#active-accounts). It does not start Pi or sync hosts. Replace `tenant-pi` with your profile name.
+`tenant-pi account` shows the saved logins and the active accounts for new sessions and [Herdr Role models](role-set.md#active-accounts). It does not start Pi. It changes this host only, unless `login` or `use` ends with [`--sync`](#run-the-command-on-each-connected-machine). Replace `tenant-pi` with your profile name.
 
 Only the owner runs `login` and `use`.
 Only the owner runs `adopt` too. Run these commands in a shell outside a Claude slot session. <!-- edition:full-line -->
@@ -73,8 +73,33 @@ Only one Claude account change can run at a time. Browser sign-in allows `status
 - Claude: `use` changes the live login. On systems with `/proc`, it refuses while one of your `claude` processes uses the target slot folder. Without `/proc`, it skips this check. Not verified: whether running Claude sessions switch logins. <!-- edition:full-line -->
 - Codex: `use` changes a direct Codex default and adds the current model to `enabledModels` if that list needs it. It leaves a [gateway](codex-routing.md) or other provider unchanged. Running Pi sessions keep their provider.
 
+## Run the command on each connected machine
+
+Put `--sync` at the end of `login` or `use`. After this machine, the command runs on each machine that `hc machine ls` shows as connected, one after the other.
+
+```sh
+tenant-pi account use codex 2 --sync
+tenant-pi account login codex 2 --sync
+```
+
+Warning: A slot number is not an account. Slot 2 can hold different accounts on two machines, and `use --sync` selects by number. Run `tenant-pi account status` on each machine first.
+
+- `login --sync` asks for one browser approval per machine. Open the link that each machine prints. No login, token or credential file travels between machines.
+- When this machine refuses or fails, the command runs on no other machine.
+- The command uses `ssh` in your terminal and the launcher with the same profile name there. That machine needs no kit with `--sync`. A login there uses `--no-browser`.
+- Claude has no `--no-browser`: open the link that it prints, and paste the code if it asks for one. <!-- edition:full-line -->
+- Each machine makes its own checks. A refusal, a failure or Ctrl-C on one machine does not stop the next one.
+- A Mac can refuse a Claude change over SSH because of the Keychain. The Antigravity login does not run on a Mac over SSH. Run the printed command in Mac Terminal there. <!-- edition:full-line -->
+- A machine added with `hc machine add --via` has no `ssh` target, so the command does not run there. Two sessions of herdr-core on one machine count as one machine. The result line names the entry that counts.
+
+The last lines give one result per machine. For each machine that did not finish or is not connected, they show the command to run there later. A machine without the launcher is skipped. The command starts no herdr-core: without a running one on this machine, it reaches no other machine. With `HC_SOCKET` set, it uses the machine list of that herdr-core, as `hc` does.
+
+"Done" means that the account command there finished with exit code 0. "Result unclear" means that no answer came back, for example because the connection was lost. The change can be saved or missing there: run `tenant-pi account status` on that machine first. A lost connection ends after about one minute, then the next machine follows. A long wait for your browser does not end a working connection.
+
+## Exit codes
+
 | Exit | Result |
 | --- | --- |
-| `0` | The command finished. |
+| `0` | The command finished. With `--sync`: also on each connected machine that has the launcher. |
 | `2` | The command refused the change. |
-| `3` | The command could not finish the change. Correct the reported problem before you retry. |
+| `3` | The command could not finish the change. Correct the reported problem before you retry. With `--sync`: this machine can be done. Read the result lines. |

@@ -5,6 +5,8 @@ description: >
 allowed-tools: Bash(node *ov-memory-doctor.mjs*)
 ---
 
+<!-- The tenant-pi kit changed this file: Reduced tool set of a kit pane. See ../../README.md. -->
+
 # OpenViking Context Doctor
 
 Troubleshooting for the OpenViking context integration in Claude Code, Codex, Cursor, TRAE, TRAE CN, ZCode, Antigravity, Kimi Code, CodeBuddy Code, Qoder CLI, GitHub Copilot, OpenCode, pi and DeepSeek Harness. Three things go wrong on a user's machine, each silently:
@@ -14,6 +16,8 @@ Troubleshooting for the OpenViking context integration in Claude Code, Codex, Cu
 - **Connection** — on a self-hosted server `/health` answers 200 even with a bad key, so everything can look reachable while every real request 401s. On OpenViking Cloud the gateway authenticates `/health` and `/ready` too, so the same probe answers 401 without a key and says nothing about the url.
 
 When the resolved url is loopback, the server runs on this machine and the doctor adds a **Server health** section: whether anything listens on the port, plugin-only keys in `ov.conf` that make the server refuse to start, and `GET /ready`, the server's own per-subsystem verdict. For a remote server only `/ready` is probed. Everything else on the server side is `openviking-server doctor`, run in the server's Python environment.
+
+A Pi pane that the kit starts offers only some OpenViking tools on purpose; the `openviking-memory` skill names them. If only other tools are missing there, nothing is broken.
 
 ## Step 1 — run the doctor
 

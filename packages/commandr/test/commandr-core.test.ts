@@ -9,7 +9,7 @@ import { dirname, join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
 
-import { pass, queue, send, stateRoot, status, Store } from "../commandr-core/core.mjs";
+import { openQuestions, pass, queue, send, stateRoot, status, Store } from "../commandr-core/core.mjs";
 
 // Invented records in the shape of the Herdr app writer (permission-request.py, pi-requests.js).
 const T0 = Date.parse("2026-12-19T10:00:00.000Z");
@@ -253,6 +253,29 @@ test("bad remote output stops no pass, and a result without ok: true is a failed
 	assert.ok(byName.nook1.error);
 	assert.ok(w.questions().some((q: any) => q.machine === "up1"));
 	assert.ok(status({ env: w.env }).machines.nook1.error);
+});
+
+test("a machine that was not read, and one with another clock, are shown as a doubt in each form of the queue", (t) => {
+	const w = world(t), there = T0 + 60_000;
+	let clock: number | undefined = there - 60_000; // a minute behind, and its question ends in 20 seconds there
+	const card = dialog(12, { expires_at: new Date(there - 40_000).toISOString() });
+	w.setRemote((argv) => argv.includes("off1") ? { status: 1, stdout: "", stderr: "", error: null }
+		: { status: 0, stdout: JSON.stringify({ ok: true, now: clock, entries: [{ name: `req_${hex(12)}.json`, text: JSON.stringify(card) }] }), stderr: "", error: null });
+	const look = (env = w.env) => { const { doubt, questions } = openQuestions({ env }); return [doubt, questions?.length, /^Warning: .*up1/m.test(queue({ env }))]; };
+	w.env.COMMANDR_MACHINES = "up1";
+	w.pass();
+	assert.deepEqual(look(), [{ up1: "the clocks differ" }, 2, true]);
+	clock = undefined;
+	w.pass({ now: () => there - 60_000 });
+	assert.deepEqual(look(), [{ up1: "no time" }, 2, true]);
+	clock = there - 60_000;
+	w.pass({ now: () => there - 60_000 });
+	assert.deepEqual(look(), [{}, 2, false]);
+	// Another process, with settings that name no other machine.
+	const { COMMANDR_MACHINES: _, ...bare } = w.env;
+	w.env.COMMANDR_MACHINES = "off1";
+	w.pass();
+	assert.deepEqual(look(bare), [{ off1: "failed", up1: "no reading" }, 2, true]);
 });
 
 test("a record that turns unreadable or unparsable keeps its stored open question open", (t) => {

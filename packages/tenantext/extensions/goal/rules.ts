@@ -113,13 +113,15 @@ export function retire(file: string, goal: Goal, seen?: string): boolean {
 }
 
 /** `hc get <id> --json` of the Herdr app: its JSON object, "absent" when hc is not installed, undefined for each other answer.
- *  hc writes a record to stdout and an error to stderr. */
-export function terminal(id: string): Promise<Terminal | "absent" | undefined> {
+ *  hc writes a record to stdout and an error to stderr. After `wait` ms it is killed: a hanging hc can ignore SIGTERM. The
+ *  output counts only when hc ended by itself, with any exit code: a killed or cut-off hc gives no answer. */
+export function terminal(id: string, wait = 2000): Promise<Terminal | "absent" | undefined> {
   const object = (text: string): Terminal | undefined => {
     try { const found = JSON.parse(text); return found && typeof found === "object" ? found : undefined; } catch { return undefined; }
   };
-  return new Promise(done => execFile("hc", ["get", id, "--json"], { timeout: 2000 }, (error, stdout, stderr) => {
+  return new Promise(done => execFile("hc", ["get", id, "--json"], { timeout: wait, killSignal: "SIGKILL" }, (error, stdout, stderr) => {
     if ((error as NodeJS.ErrnoException | null)?.code === "ENOENT") return done("absent");
+    if (error && typeof error.code !== "number") return done(undefined); // No exit code: killed, or too much output.
     done(object(stdout) ?? object(stderr));
   }));
 }

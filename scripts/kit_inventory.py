@@ -123,8 +123,8 @@ COMMAND_NAMES = {"confluence": "confluence-kit"}
 PLUGIN = "computer-use-linux@computer-use-linux"
 # The Walkr commands that install.sh links into ~/.local/bin, with their files in packages/walkr/src.
 WALKR_LINKS = (("walkr", "cli.js"), ("walkr-compare", "walkr-compare.js"), ("walkr-feedback", "walkr-feedback.js"))
-# The Herdr skill command that install.sh links into ~/.local/bin, with its file in packages/tenantext.
-HERDR_LINK = ("herdr-role-set", "skills/herdr/scripts/role_set.py")
+# The Herdr skill commands that install.sh links into ~/.local/bin, with their files in packages/tenantext.
+HERDR_LINKS = (("herdr-role-set", "skills/herdr/scripts/role_set.py"), ("herdr-place", "skills/herdr/scripts/place.py"))
 # The commands of the retired Walkr modes (packages/walkr/CHANGELOG.md). An earlier install linked them and wrote one
 # skill for each; install.sh removes its own links, and the Walkr setup removes its own unchanged skills.
 WALKR_RETIRED = (("walkr-core", "walkr-core.js"), ("walkr-double", "walkr-double.js"),
@@ -867,21 +867,21 @@ def tenantext_state(inv, cid, component):
     sources = list(part["sources"]) + links["linked"] + inv.off_source(links)
     cli_ok = cli_missing = False
     if cid == "herdr":
-        cmd_name, cmd_rel = HERDR_LINK
-        cmd_link = inv.home / ".local/bin" / cmd_name
-        cmd_ok = resolves_to(cmd_link, inv.kit / "packages/tenantext" / cmd_rel)
-        cmd_in_kit = False
-        if cmd_link.is_symlink():
-            try:
-                cmd_in_kit = cmd_link.resolve().is_relative_to(inv.kit.resolve())
-            except (OSError, RuntimeError):
-                cmd_in_kit = False
-        # As herdr_link_state of install.sh: keep a command or foreign link (also dangling).
-        cmd_kept = (cmd_link.exists() or cmd_link.is_symlink()) and not cmd_ok and not cmd_in_kit
-        if cmd_link.exists() or cmd_link.is_symlink():
-            sources.append(cmd_link)
-        cli_ok = cmd_ok
-        cli_missing = not (cmd_ok or cmd_kept)
+        for cmd_name, cmd_rel in HERDR_LINKS:
+            cmd_link = inv.home / ".local/bin" / cmd_name
+            cmd_ok = resolves_to(cmd_link, inv.kit / "packages/tenantext" / cmd_rel)
+            cmd_in_kit = False
+            if cmd_link.is_symlink():
+                try:
+                    cmd_in_kit = cmd_link.resolve().is_relative_to(inv.kit.resolve())
+                except (OSError, RuntimeError):
+                    cmd_in_kit = False
+            # As herdr_link_state of install.sh: keep a command or foreign link (also dangling).
+            cmd_kept = (cmd_link.exists() or cmd_link.is_symlink()) and not cmd_ok and not cmd_in_kit
+            if cmd_link.exists() or cmd_link.is_symlink():
+                sources.append(cmd_link)
+            cli_ok = cli_ok or cmd_ok
+            cli_missing = cli_missing or not (cmd_ok or cmd_kept)
     if part["installed"] is False:
         return state("partial" if (links["linked"] or cli_ok) else False, None, None, pinned, sources, change=True)
     on = inv.switch_on(cid, sources)

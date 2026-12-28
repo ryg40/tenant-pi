@@ -63,7 +63,7 @@ class KitAgy(unittest.TestCase):
     def test_apply_then_remove_keeps_foreign_data(self):
         config = self.gemini / "config"
         cli = self.gemini / "antigravity-cli"
-        self.fake_plugin("1.2.0", "lib")
+        self.fake_plugin(version="1.2.0", layout="lib")
         fake_herdr = self.bin / "herdr"
         fake_herdr.write_text("#!/bin/sh\necho installed\n")
         fake_herdr.chmod(0o755)
@@ -187,7 +187,7 @@ class KitAgy(unittest.TestCase):
 
     def test_foreign_entries_with_kit_names_survive(self):
         config = self.gemini / "config"
-        self.fake_plugin()
+        self.fake_plugin(version="1.0.0", layout="lib")
         (config / "rules").mkdir(parents=True)
         (config / "rules/style.md").write_text("my own style\n")
         second = self.home / "mylink"
@@ -415,13 +415,101 @@ class KitAgy(unittest.TestCase):
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
         self.assertEqual(self.read_json(settings)["permissions"]["allow"], allow)
 
-    def fake_plugin(self, version="1.0.0", modules="scripts/shared"):
+    def write_plugin_dir(self, root, layout="lib", omit=(), proxy=True):
+        if proxy:
+            (root / "servers").mkdir(parents=True, exist_ok=True)
+            (root / "servers/mcp-proxy.mjs").write_text("// fake proxy\n")
+        if layout:
+            folder = root / layout
+            folder.mkdir(parents=True, exist_ok=True)
+            for name in load_kit().REQUIRED_PLUGIN_MODULES:
+                if name not in omit:
+                    (folder / name).write_text("export {};\n")
+        return root
+
+    def fake_plugin(self, version="1.0.0", layout="lib", omit=(), proxy=True):
         plugin = self.home / ".claude/plugins/cache/openviking/openviking-memory" / version
-        (plugin / "servers").mkdir(parents=True)
-        (plugin / "servers/mcp-proxy.mjs").write_text("// fake proxy\n")
-        (plugin / modules).mkdir(parents=True)
-        for name in ("agent-hook-runtime", "session-model", "capture-utils", "input-filters"):
-            (plugin / modules / (name + ".mjs")).touch()
+        return self.write_plugin_dir(plugin, layout=layout, omit=omit, proxy=proxy)
+
+    def write_marketplace(self, market_dir, plugin_rel, source_type="directory"):
+        source = ({"source": "directory", "path": str(market_dir)}
+                  if source_type == "directory"
+                  else {"source": source_type, "repo": "example/openviking"})
+        self.write_json(self.home / ".claude/plugins/known_marketplaces.json", {
+            "openviking": {"source": source, "installLocation": str(market_dir)},
+        })
+        self.write_json(market_dir / ".claude-plugin/marketplace.json", {
+            "name": "openviking",
+            "plugins": [{"name": "openviking-memory", "source": plugin_rel}],
+        })
+
+    def test_openviking_rejects_incomplete_cache_and_warns(self):
+        config = self.gemini / "config"
+        config.mkdir(parents=True)
+        # Incomplete 0.4.5 cache: has servers/mcp-proxy.mjs, lacks agent-hook-runtime.mjs and input-filters.mjs.
+        self.fake_plugin(version="0.4.5", layout="scripts/shared",
+                         omit=("agent-hook-runtime.mjs", "input-filters.mjs"))
+        done = self.run_kit("apply", env={"AGY_OV_PLUGIN_ROOT": ""})
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertEqual(set(self.read_json(config / "hooks.json")), {"tenant-kit"})
+        self.assertFalse((config / "mcp_config.json").exists())
+        self.assertNotIn("permissions", self.read_json(self.gemini / "antigravity-cli/settings.json"))
+        warnings = [line for line in done.stdout.splitlines() if line.startswith("warning: openviking:")]
+        self.assertEqual(len(warnings), 1, done.stdout)
+        self.assertIn("0.4.5", warnings[0])
+        self.assertIn("agent-hook-runtime.mjs", warnings[0])
+        self.assertIn("input-filters.mjs", warnings[0])
+
+    def test_openviking_discovers_marketplace_lib_and_legacy_shared_in_priority_order(self):
+        config = self.gemini / "config"
+        config.mkdir(parents=True)
+        # Broken 0.4.5 cache + valid legacy 0.9.0 cache (scripts/shared/) + broken newer 1.0.10 cache (lib/).
+        self.fake_plugin(version="0.4.5", layout="scripts/shared",
+                         omit=("agent-hook-runtime.mjs", "input-filters.mjs"))
+        cache090 = self.fake_plugin(version="0.9.0", layout="scripts/shared")
+        self.fake_plugin(version="1.0.10", layout="lib", omit=("input-filters.mjs",))
+        market_dir = self.home / "ov-examples"
+        market_plugin = self.write_plugin_dir(market_dir / "agent-hook-plugin", layout="lib")
+        self.write_marketplace(market_dir, "./agent-hook-plugin")
+        override = self.write_plugin_dir(self.home / "ov-override", layout="lib")
+
+        # 1. AGY_OV_PLUGIN_ROOT wins when valid.
+        done = self.run_kit("apply", env={"AGY_OV_PLUGIN_ROOT": str(override)})
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertEqual(self.read_json(config / "mcp_config.json")["mcpServers"]["openviking"]["args"],
+                         [str(override / "servers/mcp-proxy.mjs")])
+
+        # 2. Without override, directory marketplace wins over cache (and skips broken 0.4.5 / 1.0.10).
+        done = self.run_kit("apply", env={"AGY_OV_PLUGIN_ROOT": ""})
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertEqual(self.read_json(config / "mcp_config.json")["mcpServers"]["openviking"]["args"],
+                         [str(market_plugin / "servers/mcp-proxy.mjs")])
+        self.assertIn("openviking", self.read_json(config / "hooks.json"))
+
+        # 3. Incomplete marketplace falls back to newest complete cache (0.9.0 scripts/shared/).
+        (market_plugin / "lib/agent-hook-runtime.mjs").unlink()
+        done = self.run_kit("apply", env={"AGY_OV_PLUGIN_ROOT": ""})
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertEqual(self.read_json(config / "mcp_config.json")["mcpServers"]["openviking"]["args"],
+                         [str(cache090 / "servers/mcp-proxy.mjs")])
+
+        # 4. A newer cache without the MCP proxy is skipped; one without the optional pending queue is complete.
+        self.fake_plugin(version="1.1.0", layout="lib", proxy=False)
+        no_queue = self.fake_plugin(version="1.0.0", layout="lib")
+        self.assertFalse((no_queue / "lib/pending-queue.mjs").exists())
+        done = self.run_kit("apply", env={"AGY_OV_PLUGIN_ROOT": ""})
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertEqual(self.read_json(config / "mcp_config.json")["mcpServers"]["openviking"]["args"],
+                         [str(no_queue / "servers/mcp-proxy.mjs")])
+
+        # 5. Incomplete AGY_OV_PLUGIN_ROOT does not fall back to cache and removes kit-owned OpenViking parts.
+        bad_override = self.write_plugin_dir(self.home / "ov-bad", layout="lib", omit=("input-filters.mjs",))
+        done = self.run_kit("apply", env={"AGY_OV_PLUGIN_ROOT": str(bad_override)})
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertNotIn("openviking", self.read_json(config / "hooks.json"))
+        self.assertNotIn("openviking", self.read_json(config / "mcp_config.json")["mcpServers"])
+        self.assertTrue([line for line in done.stdout.splitlines()
+                         if line.startswith("warning: openviking:") and "input-filters.mjs" in line], done.stdout)
 
     def test_a_rule_of_the_user_equal_to_a_kit_rule_stays(self):
         (self.gemini / "config").mkdir(parents=True)
@@ -776,6 +864,9 @@ class KitAgy(unittest.TestCase):
         entries = self.read_json(self.gemini / "config/hooks.json")["tenant-kit"]["PreToolUse"]
         commands = {entry["matcher"]: shlex.split(entry["hooks"][0]["command"]) for entry in entries}
         self.assertEqual(commands[kit.BASH_MODE_MATCHER], ["node", str(ROOT / "packages/agy/hooks/bash-mode.mjs")])
+        start = self.read_json(self.gemini / "config/hooks.json")["tenant-kit"]["SessionStart"]
+        self.assertIn(["node", str(ROOT / "packages/agy/hooks/coordinator-start.mjs")],
+                      [shlex.split(entry["command"]) for entry in start])
         self.assertIn("run_command", commands)
         self.assertEqual(os.readlink(self.gemini / "config/skills/bash-mode"), str(ROOT / "packages/agy/skills/bash-mode"))
 

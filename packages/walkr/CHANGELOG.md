@@ -67,6 +67,7 @@
 
 ### Changed
 
+- Documents and skills: the kit no longer tests Sheprd. The optional Sheprd link stays in the code and is off by default.
 - Compare app page: the A2UI session preview loads on demand. With the renderer A2UI stored, the first A2UI pane waits for four more files (`compare-a2ui.js`, `a2ui.js`, `pickr.js`, `frame-zoom.js`): on the phone profile 4.35 s instead of 2.46 s. The default renderer Current does not load them.
 - Compare, Feedback, the Pickr marks and the `walkr-grill-me` overview template use smaller default fonts: each px or rem font size is 0.9 of the old size (for example the Compare base 14 px is 12.5 px). Sizes in em or %, and line heights, stay.
 - `walkr-grill-me`: each question of a grilling round is a half-width `decision` tile (`tileWidth: "half"`) with a recommended pick and an HTML overview for every option from the start: the sketch, What and Why, and the Cost, Risk and Undo chips, with a computed start height. A grilling round has no Expand step, and a revision round keeps the same form. The item kind `grill` and its Expand path stay for other callers.

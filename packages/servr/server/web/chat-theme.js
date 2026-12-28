@@ -1,7 +1,9 @@
 // Chatr theme and text-size controller, loaded before styles so the first paint uses the right theme and size.
 //
-// Themes: the four Chatr themes (torch-light, statue-light, statue-dark, day "Fleet / Soft Day"). With no saved
-// override, the default follows the phone's light/dark setting: Torch Light in light mode, Statue Dark in dark mode.
+// Themes: the four Chatr themes (torch-light, statue-light, statue-dark, day "Fleet / Soft Day"). With no saved choice,
+// or an unknown one, the page starts in Torch Light on each device, like the other pages of servr. The menu item
+// "Auto (Phone)" saves the value "auto": the page then follows the light or dark setting of the device, with Torch
+// Light in light mode and Statue Dark in dark mode.
 // Text size: A-/A+ steps from -1 to 4, defaulting to 1 (+1 step above desktop base, 15.5px body) and saved in
 // localStorage. Also registers the minimal no-cache service worker (/chat/sw.js, scope /chat) for Android Chrome PWA
 // installability.
@@ -11,6 +13,7 @@
   const THEME_KEY = "chatr:theme";
   const SIZE_KEY = "chatr:text-size";
   const THEMES = ["torch-light", "statue-light", "statue-dark", "day"];
+  const DEFAULT_THEME = "torch-light";
   const MIN_SIZE = -1;
   const MAX_SIZE = 4;
   const DEFAULT_SIZE = 1;
@@ -28,27 +31,22 @@
   };
   const writeStore = (key, value) => {
     try {
-      if (value === null) localStorage.removeItem(key);
-      else localStorage.setItem(key, value);
+      localStorage.setItem(key, value);
     } catch {
       // Storage unavailable; setting holds for this page load only.
     }
   };
 
   const systemTheme = () => (darkQuery && darkQuery.matches ? "statue-dark" : "torch-light");
-  const savedChoice = () => {
-    const raw = readStore(THEME_KEY);
-    return THEMES.includes(raw) ? raw : "auto";
-  };
-  const savedSize = () => {
-    const raw = readStore(SIZE_KEY);
+  const choiceOf = (value) => (value === "auto" || THEMES.includes(value) ? value : DEFAULT_THEME);
+  const sizeOf = (raw) => {
     if (raw === null || !/^-?\d+$/.test(raw)) return DEFAULT_SIZE;
     const num = Number.parseInt(raw, 10);
     return num >= MIN_SIZE && num <= MAX_SIZE ? num : DEFAULT_SIZE;
   };
 
-  let currentChoice = savedChoice();
-  let currentSize = savedSize();
+  let currentChoice = choiceOf(readStore(THEME_KEY));
+  let currentSize = sizeOf(readStore(SIZE_KEY));
 
   const syncThemeUI = () => {
     for (const btn of document.querySelectorAll("[data-theme-choice]")) {
@@ -57,7 +55,7 @@
   };
 
   const applyTheme = (choice) => {
-    currentChoice = choice === "auto" || !THEMES.includes(choice) ? "auto" : choice;
+    currentChoice = choiceOf(choice);
     const resolved = currentChoice === "auto" ? systemTheme() : currentChoice;
     const changed = root.dataset.theme !== resolved;
     root.dataset.theme = resolved;
@@ -107,9 +105,13 @@
     else if (typeof darkQuery.addListener === "function") darkQuery.addListener(onScheme);
   }
 
+  // Two senders. The browser (isTrusted) reports a change in another tab or a cleared storage: read the storage, because
+  // such an event can arrive after a newer choice of this tab. The app menu of this page (HeadControls.svelte) sends the
+  // value in the event: the storage does not have it when the browser refused to save it.
   window.addEventListener("storage", (event) => {
-    if (event.key === THEME_KEY || event.key === null) applyTheme(savedChoice());
-    if (event.key === SIZE_KEY || event.key === null) applySize(savedSize());
+    const valueOf = (key) => (event.isTrusted ? null : event.newValue) ?? readStore(key);
+    if (event.key === THEME_KEY || event.key === null) applyTheme(valueOf(THEME_KEY));
+    if (event.key === SIZE_KEY || event.key === null) applySize(sizeOf(valueOf(SIZE_KEY)));
   });
 
   document.addEventListener("DOMContentLoaded", () => {
@@ -168,8 +170,8 @@
       }
       for (const btn of menu.querySelectorAll("[data-theme-choice]")) {
         btn.addEventListener("click", () => {
-          const picked = btn.dataset.themeChoice || "auto";
-          writeStore(THEME_KEY, picked === "auto" ? null : picked);
+          const picked = choiceOf(btn.dataset.themeChoice);
+          writeStore(THEME_KEY, picked);
           applyTheme(picked);
           closeMenu();
         });

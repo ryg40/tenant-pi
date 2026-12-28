@@ -31,6 +31,7 @@ Kit rules
 /**
  * The one line for a writer that runs without the kit prompt, for example a model call with its own fixed prompt.
  * packages/servr/server/travelr_runner.py keeps a copy; test/shared.test.ts compares the two.
+ * Rule 10 of tracker/prompts/synthesize.md is the same line.
  */
 export const PLAIN_LANGUAGE_LINE = "Write your own text in plain language (ISO 24495-1:2023): clear on the first read, with only what the reader needs.";
 

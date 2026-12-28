@@ -8,6 +8,7 @@ import contextlib
 import datetime
 import errno
 import fcntl
+import hashlib
 import io
 import json
 import os
@@ -41,6 +42,33 @@ def terminal(*args, **kwargs):
     found = layout_terminal(*args, **kwargs)
     found["status"]["app"] = COORDINATOR_APP
     return found
+
+def herdr1_cli(pids, session="s-one"):
+    """Stands for `_common._run_json` with the output of Herdr 0.9.5. `pids`: the harness process of each pane.
+    The processes are not real ones: patch `_common.process_start` too.
+
+    `herdr agent get` gives no process number. Only `herdr pane process-info` has it, with the MCP servers of the
+    harness in the same process group. A program of the system runs for real: on macOS `_common` reads the boot with
+    sysctl and can read a parent process with ps, where Linux has /proc."""
+    system = _common._run_json
+
+    def run(argv, timeout=None):
+        if os.path.basename(argv[0]) in ("sysctl", "ps"):
+            return system(argv, timeout)
+        if argv[1:3] == ["agent", "get"]:
+            return 0, dict(id="cli:agent:get", result=dict(type="agent_info", agent=dict(
+                agent="claude", agent_session=dict(agent="claude", kind="id", source="herdr:claude", value=session),
+                agent_status="idle", cwd="/work/proj", focused=False, foreground_cwd="/work/proj", interactive_ready=True,
+                name="new", pane_id=argv[3], revision=3, state_change_seq=34, tab_id="w:t1", terminal_id="term_1",
+                terminal_title="title", terminal_title_stripped="title", workspace_id="w"))), ""
+        assert argv[1:4] == ["pane", "process-info", "--pane"], argv
+        pid = pids[argv[4]]
+        return 0, dict(id="cli:pane:process_info", result=dict(type="pane_process_info", process_info=dict(
+            pane_id=argv[4], shell_pid=100, foreground_process_group_id=pid, foreground_processes=[
+                dict(argv=["/usr/bin/uv", "tool"], cmdline="/usr/bin/uv tool", cwd="/work/proj", name="uv", pid=pid + 1),
+                dict(argv=["/bin/claude"], cmdline="/bin/claude", cwd="/work/proj", name="claude", pid=pid)]))), ""
+    return run
+
 
 handoff = load("handoff.py")
 EXIT = {name: entry["code"] for name, entry in _common.CONTRACT["handoff"]["exit"].items()}
@@ -270,7 +298,7 @@ class CoreHandoff(CoreCase):
         core = FakeCore(dict(terminal("t1", role="coordinator"), pid=1234))
         scripts = FakeScripts((), core)
         path, parent = None, None
-        work_sends, before_work, late = [], [], []
+        work_sends, before_work, late, late_reads, waits = [], [], [], [], []
         if harness == "pi" and case == "exact":  # As on a kit host: the default sessions folder links into a profile.
             for folder in ("profiles/kit/sessions", "agent"):
                 os.makedirs(os.path.join(self.home, ".pi", folder))
@@ -307,6 +335,9 @@ class CoreHandoff(CoreCase):
                 append("user", "<local-command-stdout>Set effort</local-command-stdout>", plain=True)
 
         def late_row(_):
+            waits.append(1)
+            if case == "local panel turn" and len(waits) == 1:
+                core.terminals["t9"]["turn"] += 1
             if case == "local late" and len(work_sends) == 1 and not late:
                 late.append(append("user", f'<hc from="t1 source">{work_sends[0]}</hc>'))
 
@@ -314,7 +345,7 @@ class CoreHandoff(CoreCase):
             """A send while the person runs a local command: what the core answers and what the transcript shows."""
             target = core.terminals["t9"]
             first = len(work_sends) == 1
-            if case == "local before" or (case == "local lost" and not first):
+            if case in ("local before", "local panel closes", "local panel turn") or (case == "local lost" and not first):
                 append("user", f'<hc from="t1 source">{prompt}</hc>')
                 target["status"]["state"] = "working"
                 return 0, dict(started=True, turn=1), ""
@@ -337,13 +368,19 @@ class CoreHandoff(CoreCase):
         def screen():
             if case == "local no box":
                 return "Select an effort level"
-            pasted = case == "local pasted" or (case == "local pasted later" and core.did("read"))
+            pasted = case == "local pasted" or (case == "local pasted later" and late_reads)
             rule = "\u2500" * 40
+            if (case == "local panel first" or (case == "local panel" and work_sends)
+                    or (parent and not work_sends and (case == "local panel stays"
+                                                       or case in ("local panel closes", "local panel turn") and not waits))):
+                # A panel of Claude Code takes the keys above an empty box.
+                return f"history\n{rule}\n  1. Yes\n\n  enter to confirm \u00b7 esc to cancel\n{rule}\n\u276f \n{rule}\n  status line"
             return f"history\n{rule}\n\u276f {'[Pasted text #2 +9 lines]' if pasted else ''}\n{rule}\n  status line"
 
         def transport(*args, **kwargs):
             if args[0] == "read" and case.startswith("local"):
                 reply = 0, dict(text=screen(), complete=True), ""
+                late_reads.extend(work_sends[:1])  # The next read is not the first one after the work send.
                 core.calls.append(args)
                 return reply
             if args[0] != "send":
@@ -439,7 +476,7 @@ class CoreHandoff(CoreCase):
 
         spawn = scripts.run
         scripts.run = run
-        with mock.patch.multiple(handoff, subprocess=scripts, launch=run, SEND_SECONDS=5 if growing else 0), \
+        with mock.patch.multiple(handoff, subprocess=scripts, launch=run, SEND_SECONDS=5 if growing or case in ("local panel closes", "local panel turn") else 0), \
                 mock.patch.object(role_set, "agy_transcript", lambda *_: path), \
                 mock.patch.object(ask.time, "sleep", side_effect=late_row), \
                 mock.patch.object(ask, "UNSENT_SECONDS", 0.2 if case == "local late" else 0), \
@@ -470,12 +507,20 @@ class CoreHandoff(CoreCase):
 
     @full_edition
     def test_an_uncertain_work_send_beside_a_local_command_is_never_repeated(self):
-        for case in ("output", "no field", "typed", "queued", "turn", "started", "timeout", "no answer", "no box", "pasted", "pasted later"):
+        for case in ("output", "no field", "typed", "queued", "turn", "started", "timeout", "no answer", "no box", "panel", "pasted", "pasted later"):
             with self.subTest(case=case):
                 self.assertEqual(self.receipt_case("claude", "local " + case, sends=1),
                                  (EXIT["delivery_unconfirmed"], []))
+        self.assertEqual(self.receipt_case("claude", "local panel first", sends=0), (EXIT["not_accepted"], ["t9"]))
         # The row of the first send comes after the answer of the core: it is a receipt, not a lost send.
         self.assertEqual(self.receipt_case("claude", "local late", sends=1), (EXIT["done"], ["t1"]))
+
+    @full_edition
+    def test_the_work_prompt_waits_for_the_end_of_an_open_panel(self):
+        self.assertEqual(self.receipt_case("claude", "local panel closes"), (EXIT["done"], ["t1"]))
+        self.assertEqual(self.receipt_case("claude", "local panel stays", sends=0), (EXIT["delivery_unconfirmed"], []))
+        # A turn ended during the wait, and the transcript does not show it yet.
+        self.assertEqual(self.receipt_case("claude", "local panel turn", sends=0), (EXIT["delivery_unconfirmed"], []))
 
     def test_no_second_work_send_without_its_saved_decision(self):
         save = handoff.attempts.save
@@ -690,27 +735,139 @@ class CoreHandoff(CoreCase):
                      name="new", created_at_epoch=42, handoff_file=self.file, harness="claude")
         _common.write_record(new, saved)
         attempts = handoff.attempts
-        data = attempts.begin(self.file, "herdr1", "w", old, dict(pid=123, agent="claude"), "claude", None, 1)
+        cli = mock.patch.multiple(_common, _run_json=herdr1_cli({old: 123, new: 456}),
+                                  process_start=lambda pid, running=False: "1")
+        cli.start()
+        self.addCleanup(cli.stop)
+        data = attempts.begin(self.file, "herdr1", "w", old, attempts.herdr_agent(old), "claude", None, 1)
         key = data["attempt"]
 
         def pane(data, address):
             return dict(pane_id=address, workspace_id="w")
 
-        def agent(address):
-            return dict(pane_id=address, pid=123 if address == old else 456, agent="claude", agent_status="idle")
-
         candidate = attempts.candidate(data, new, "new", pane(data, new), committed=True)
         attempts.save(data, "sending", candidate=candidate, kept=False, recovery_required=False)
         handoff.record_handoff(self.file, old, new, "new", "recorded", attempt=key, commit=data)
         handoff.finish_attempt(data, "unknown")
-        with mock.patch.multiple(attempts, observe=pane, herdr_agent=agent), mock.patch.object(handoff, "herdr") as cli:
+        with mock.patch.object(attempts, "observe", pane), mock.patch.object(handoff, "herdr") as cli:
             report = attempts.report(data)
             self.assertEqual((report["old_state"], report["candidate_state"]), ("retired", "present"))
             self.assertNotIn("--adopt", report["next"])
             with self.assertRaises(SystemExit) as refusal, contextlib.redirect_stdout(io.StringIO()):
-                handoff.adopt(key, dict(backend="herdr1"), new, "w", "claude", saved, agent(new))
+                handoff.adopt(key, dict(backend="herdr1"), new, "w", "claude", saved, attempts.herdr_agent(new))
             self.assertEqual(refusal.exception.code, EXIT["usage"])
             self.assertFalse(any(call.args[:2] == ("pane", "close") for call in cli.call_args_list))
+
+    @full_edition
+    def test_herdr1_acceptance_refuses_a_changed_process(self):
+        from test_core_ask import AskCase, ask
+        old, new = "w:old", "w:new"
+        _common.write_record(new, dict(pane_id=new, owner_pane_id=old, workspace_id="w", role="coordinator", name="new",
+                                       session="primary", created_at_epoch=42, harness="claude"))
+        same, changes = dict(pid=456, start="1"), (dict(pid=457, start="1"), dict(pid=456, start="2"))
+        for number, after in enumerate((same, *changes)):  # the same process, another PID, the same PID used again
+            with self.subTest(after=after):
+                live, pids, sid = dict(same), {new: 456}, f"s-{number}"
+                path = AskCase.claude_session(self, sid)
+                cli = herdr1_cli(pids, sid)
+
+                def become(process):
+                    live.update(process)
+                    pids[new] = process["pid"]
+
+                def send(*args, **kwargs):
+                    with open(path, "a") as f:
+                        for role, key, parent, text in (("user", "a", None, args[3]), ("assistant", "b", "a", MARKER + " x")):
+                            f.write(json.dumps(dict(type=role, uuid=key, parentUuid=parent,
+                                                    message=dict(role=role, content=text))) + "\n")
+                    become(after)
+
+                out = io.StringIO()
+                with mock.patch.multiple(_common, _run_json=cli, herdr=lambda *a, **k: cli(["herdr", *a]),
+                                         process_start=lambda pid, running=False: live["start"]), \
+                        mock.patch.multiple(ask, herdr=send, screen_tail=lambda _: "", require_handoff_ready=lambda *_: None), \
+                        mock.patch.dict(os.environ, HERDR_ENV="1", HERDR_PANE_ID=old, HERDR_WORKSPACE_ID="w", HOME=self.home,
+                                        CLAUDE_CONFIG_DIR="", XDG_STATE_HOME=""):
+                    with contextlib.redirect_stdout(out), self.assertRaises(SystemExit) as end:
+                        ask.ask_handoff(dict(backend="herdr1"), new, dict(
+                            handoff=json.dumps(["claude", None, None]), timeout=5, file=None,
+                            text=f"Request {'a' * 32}. Read."))
+                    pin = json.loads(out.getvalue())[3]
+                    codes = _common.CONTRACT["ask"]["exit"]
+                    self.assertEqual((end.exception.code, bool(pin)),
+                                     (codes["reply" if after == same else "no_turn"]["code"], after == same))
+                    if not pin:
+                        continue
+                    # The commit guard of the driver reads the same binding again.
+                    data = dict(backend="herdr1", old=dict(pane=old), space="w", harness="claude", sid=None, pin=pin)
+                    seen = []
+                    for process in (same, *changes):
+                        become(process)
+                        seen.append(handoff.attempts.accepted(data, new))
+                    self.assertEqual(seen, [True, False, False])
+
+    @full_edition
+    def test_herdr1_only_the_process_that_accepted_can_get_the_work(self):
+        from test_core_ask import AskCase, ask
+        old, new, attempts = "w:old", "w:new", handoff.attempts
+        live, pids = dict(start="1"), {old: 123, new: 456}
+        path, cli = AskCase.claude_session(self, "s-one"), herdr1_cli(pids)
+        prompts = []
+
+        def become(pid, start):
+            pids[new], live["start"] = pid, start
+
+        def pane(data, address):
+            return dict(pane_id=address, workspace_id="w")
+
+        for patch in (mock.patch.multiple(_common, _run_json=cli, herdr=lambda *a, **k: cli(["herdr", *a]),
+                                          process_start=lambda pid, running=False: live["start"] if pid == pids[new] else "1"),
+                      mock.patch.multiple(ask, herdr=lambda *a, **k: prompts.append(a), screen_tail=lambda _: ""),
+                      mock.patch.object(attempts, "observe", pane),
+                      mock.patch.dict(os.environ, HERDR_ENV="1", HERDR_PANE_ID=old, HERDR_WORKSPACE_ID="w", HOME=self.home,
+                                      CLAUDE_CONFIG_DIR="", XDG_STATE_HOME="")):
+            patch.start()
+            self.addCleanup(patch.stop)
+        data = attempts.begin(self.file, "herdr1", "w", old, attempts.herdr_agent(old), "claude", None, 1)
+        record = dict(pane_id=new, owner_pane_id=old, workspace_id="w", role="coordinator", session="primary", name="new",
+                      created_at_epoch=42, handoff_file=self.file, harness="claude", handoff_attempt=data["attempt"])
+        _common.write_record(new, record)
+        with open(path, "a") as f:
+            f.write(json.dumps(dict(type="user", uuid="a", parentUuid=None, message=dict(role="user", content="x"))) + "\n")
+        receiver, _, _ = ask.handoff_receiver(dict(backend="herdr1"), new, "claude", None)
+        pin = ask.handoff_binding(receiver, *ask.handoff_snapshot(path)[:2])
+        text = f"Request {data['attempt']}. Work."
+        attempts.save(data, "sending", candidate=attempts.candidate(data, new, "new", pane(data, new)), pin=pin,
+                      work_digest=hashlib.sha256(text.encode()).hexdigest())
+        handoff.record_handoff(self.file, old, new, "new", "recorded", attempt=data["attempt"], commit=data)
+
+        def rights():
+            return attempts.authorization(new, record, False)
+
+        self.assertEqual(rights(), "authorized")
+        for pid, start in ((457, "1"), (456, "2"), (456, None)):  # another process, the PID used again, stopped or gone
+            with self.subTest(pid=pid, start=start):
+                become(pid, start)
+                self.assertEqual(rights(), "unverified")
+                out = io.StringIO()
+                with contextlib.redirect_stdout(out), self.assertRaises(SystemExit) as end:
+                    ask.ask_handoff(dict(backend="herdr1"), new, dict(handoff=json.dumps(["claude", None, pin]), timeout=5,
+                                                                      file=None, text=text))
+                self.assertEqual((end.exception.code, prompts), (_common.CONTRACT["ask"]["exit"]["no_turn"]["code"], []))
+                self.assertTrue(json.loads(out.getvalue())[2].startswith(handoff.NOT_TYPED), out.getvalue())
+        handoff.finish_attempt(data, "delivered")
+        become(457, "1")
+        self.assertEqual(rights(), "authorized")  # the agent of the owner pane started again after the delivery
+        # A receipt of the older form has no start time: its recorded delivery counts, and it gives no right.
+        del data["old"]["start"]
+        attempts.publish(attempts.attempt_path(self.file, data["attempt"]), data)
+        line = attempts.journal_path(self.file).read_bytes().splitlines(keepends=True)[-2]
+        attempts.publish(attempts.marker_path(data), attempts.marker(data, line))
+        become(456, "1")
+        report = attempts.report(data)
+        self.assertEqual((report["commitment"], report["delivery"], report["old_state"]), ("committed", "proven", "unknown"))
+        self.assertNotIn("pane close", report["next"])
+        self.assertEqual(rights(), "unverified")
 
     def test_reconcile_recovers_the_recorded_wait_and_distinguishes_a_held_send(self):
         old = terminal("t1", role="coordinator")
@@ -1725,7 +1882,7 @@ class CoreHandoff(CoreCase):
                 coordinator_record("t1")
                 core = FailingCore(terminal("t1", role="coordinator"), fail="read",
                                    answer=(1, None, "diagnostic-marker") if failure == "read" else
-                                   (0, None, "  " if failure == "empty" else "Pending decision?"))
+                                   (0, dict(text="  " if failure == "empty" else "Pending decision?"), ""))
                 core.terminals["t1"]["status"]["state"] = "blocked"
                 write, append = handoff.write_file, handoff.record_handoff
                 def save(path, text):

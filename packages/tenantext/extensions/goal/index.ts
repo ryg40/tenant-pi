@@ -1,8 +1,10 @@
 import { unlinkSync } from "node:fs";
 import { join } from "node:path";
-import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import type { AgentBeforeSettleEvent, ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 import { finalAssistantText } from "../next-prompt/report.ts";
+import { handoffRow } from "../../shared/handoff-row.ts";
+import { handoffOrder, limitFirst, rowLimit } from "./limit.ts";
 import { goalLine } from "./line.ts";
 import {
   brief, digestOf, gone, goalDir, GUARD, LIMIT, marker, markerLines, open, parse, readRaw, retire, ROOM, safe, save,
@@ -12,9 +14,9 @@ import {
 export { goalDir, type Goal };
 
 const TYPE = "goal";
-/** The key of the goal row above the editor. */
+/** The key of the widget above the editor: the goal row and the handoff row. */
 const ROW = "goal-row";
-/** The goal row reads the record again after this many milliseconds, for its time. */
+/** The rows read the record and the context limit again after this many milliseconds. */
 const ROW_REFRESH_MS = 30_000;
 const WORDS = ["pause", "resume", "clear"];
 interface Me extends Holder { space?: string }
@@ -179,45 +181,60 @@ export default function goalExtension(pi: ExtensionAPI): void {
   let blockedHeld = false; // True after the one hold of this run for a GOAL-BLOCKED line.
   const reset = () => { streak = 0; runHolds = 0; blockedHeld = false; };
   let known: Me | undefined; // Who this session is: the last usable answer of locate, or of whoAmI at the session start.
-  let ui: ExtensionContext | undefined; // The context of the session start, for the timer of the goal row.
-  let shown: string | undefined; // The text of the goal row on the screen.
+  let ui: ExtensionContext | undefined; // The context of the session start, for the timer of the rows.
+  let shown = "[]"; // The rows on the screen, as JSON.
+  let limit: number | undefined; // The context limit, only for a coordinator (rowLimit).
+  let asking = false; // A read of the limit runs.
   let timer: NodeJS.Timeout | undefined;
 
-  /** The goal row above the editor: the open goal that this session holds, with its time. It reads only the record
-   *  files of `known`, never hc. When the space of a coordinator has no open goal, the row shows the open goal of the
+  /** The rows above the editor. The goal row shows the open goal that this session holds, with its time. It reads only
+   *  the record files of `known`, never hc. When the space of a coordinator has no open goal, the row shows the open goal of the
    *  session record: the next command or turn end moves it to the space (see locate). When that move fails, that
-   *  command or turn end acts on no record, and the next one tries again. A fault gives no row and never stops the
-   *  turn. */
+   *  command or turn end acts on no record, and the next one tries again. The
+   *  handoff row shows the count of the check that orders the handoff (handoffOrder below). A fault gives no row and
+   *  never stops the turn. */
   function showRow(ctx = ui) {
     if (ctx?.mode !== "tui") return;
-    let row: string | undefined;
+    const rows: Array<{ text: string; tone: "accent" | "dim" | "warning" }> = [];
     try {
       let goal = known ? parse(readRaw(fileOf(known))) : undefined;
       if (goal && open(goal) && !heldBy(known!, goal)) goal = undefined;
       else if (!open(goal) && known?.space) goal = parse(readRaw(sessionFile(known.session)));
-      if (goal && open(goal)) row = goalLine(goal.state as "active" | "paused", goal.set_at);
+      if (goal && open(goal)) rows.push({ text: goalLine(goal.state as "active" | "paused", goal.set_at), tone: "accent" });
     } catch { /* A damaged record shows no row: /goal tells about it. */ }
-    if (row === shown) return;
+    try { if (limit) rows.push(handoffRow(limit, ctx.getContextUsage()?.tokens)); } catch { /* No count: no row. */ }
+    const next = JSON.stringify(rows);
+    if (next === shown) return;
     try {
-      // A new widget goes past the other widgets above the editor: the row stays next to the editor.
-      ctx.ui.setWidget(ROW, row === undefined ? undefined : (_tui, theme) => ({
-        render: (width: number) => {
-          const text = truncateToWidth(row, width, "");
-          return [" ".repeat(Math.max(0, width - visibleWidth(text))) + theme.fg("accent", text)];
-        },
+      // A new widget goes past the other widgets above the editor: the rows stay next to the editor.
+      ctx.ui.setWidget(ROW, !rows.length ? undefined : (_tui, theme) => ({
+        render: (width: number) => rows.map(row => {
+          const text = truncateToWidth(row.text, width, "");
+          return " ".repeat(Math.max(0, width - visibleWidth(text))) + theme.fg(row.tone, text);
+        }),
         invalidate() {},
       }), { placement: "aboveEditor" });
-      shown = row;
+      shown = next;
     } catch { /* A stale UI must not stop a turn. */ }
   }
 
+  /** Reads the context limit and the role of this terminal, then draws the rows. No caller waits for it. */
+  async function readLimit(ctx = ui) {
+    if (asking || ctx?.mode !== "tui") return;
+    asking = true;
+    try { limit = await rowLimit(); } catch { limit = undefined; } finally { asking = false; }
+    showRow(ctx);
+  }
+  const followLimit = (ctx?: ExtensionContext) => void readLimit(ctx).catch(() => { /* The session ended meanwhile. */ });
+
   pi.on("session_start", (_event, ctx) => {
-    ui = ctx; shown = undefined; known = undefined;
+    ui = ctx; shown = "[]"; known = undefined;
     clearInterval(timer);
     if (ctx.mode !== "tui") return;
-    // One hc call at the start; later only a command and a turn end ask hc again.
+    // One hc call for the goal at the start; later only a command and a turn end ask hc again for it.
     void whoAmI(ctx).then(me => { known ??= me; showRow(); }, () => undefined);
-    timer = setInterval(() => showRow(), ROW_REFRESH_MS);
+    followLimit();
+    timer = setInterval(() => { showRow(); followLimit(); }, ROW_REFRESH_MS);
     timer.unref?.();
   });
   pi.on("session_shutdown", () => { clearInterval(timer); ui = undefined; });
@@ -341,8 +358,30 @@ export default function goalExtension(pi: ExtensionAPI): void {
   // A typed line or a notification starts a run: new counts, and a new hold for a GOAL-BLOCKED line.
   pi.on("before_agent_start", () => reset());
 
+  // One handler decides: at the context limit the order to hand off, else the hold of the goal. The dialog reminder of
+  // end-turn-dialog runs later and skips a turn end that goes on.
   pi.on("agent_before_settle", async (event, ctx) => {
     if (ctx.mode !== "tui" || event.outcome !== "completed" || event.continue || ctx.hasPendingMessages()) return;
+    return limitFirst<Awaited<ReturnType<typeof holdGoal>>>(finalAssistantText(ctx.sessionManager.getBranch()) ?? "", () => holdGoal(event, ctx),
+      () => handoffOrder(ctx.sessionManager.getSessionId(), () => ctx.getContextUsage()?.tokens, () => ctx.hasPendingMessages(), () => goalMoved(ctx)),
+      content => ({ entries: [...event.entries, { type: "custom_message" as const, customType: "handoff-limit", content, display: true }], continue: true }));
+  });
+
+  /** The handoff gives only the goal of the space to the successor. So a goal that this session set before it got the label
+   *  coordinator moves there first. False with a notice when an open goal can still sit in the session record. */
+  async function goalMoved(ctx: ExtensionContext): Promise<boolean> {
+    let cause: string | undefined;
+    try {
+      const where = await locate(ctx, text => tell(ctx, text));
+      cause = !where ? "hc gave no usable answer" : where.stuck
+        ?? (ownGoal(where.me) ? "it did not move to the goal record of the space" : undefined);
+    } catch (error) { cause = errorText(error); }
+    if (cause !== undefined)
+      ctx.ui.notify(`No handoff at the context limit: the goal of this session would stay behind (${cause}). The next turn end tries again. /goal shows more.`, "warning");
+    return cause === undefined;
+  }
+
+  async function holdGoal(event: AgentBeforeSettleEvent, ctx: ExtensionContext) {
     try {
       const found = await load(ctx);
       if (!found) return;
@@ -382,7 +421,10 @@ export default function goalExtension(pi: ExtensionAPI): void {
       ctx.ui.notify(`goal: ${errorText(error)}. The turn ends with no hold.`, "warning");
       return;
     }
-  });
+  }
   // The goal row follows each change of the record at a turn end: GOAL-MET, the loop guard, a goal that this session took.
-  pi.on("agent_before_settle", (_event, ctx) => { showRow(ctx); });
+  pi.on("agent_before_settle", (_event, ctx) => { showRow(ctx); followLimit(ctx); });
+  // The context changes with each reply and with a compaction.
+  pi.on("turn_end", (_event, ctx) => { showRow(ctx); });
+  pi.on("session_compact", (_event, ctx) => { showRow(ctx); });
 }

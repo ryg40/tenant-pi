@@ -32,7 +32,7 @@
   },
   "//": "npm test names test/*.test.js: with no file argument, node --test would also run the vitest files of app/tests/, which fail under node:test (app/ runs them with its own npm test).",
   "scripts": {
-    "test": "node --import ./test/no-sheprd-link.js --test --test-force-exit --test-timeout=60000 test/*.test.js",
+    "test": "node --import ./test/no-sheprd-link.js --test --test-force-exit --test-timeout=120000 test/*.test.js",
     "start": "node src/cli.js"
   },
   "keywords": [

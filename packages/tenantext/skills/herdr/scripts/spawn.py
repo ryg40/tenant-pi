@@ -34,7 +34,8 @@ Inputs
   --strict       apply hard tool limits: read roles cannot edit files, and Claude Code web
                  roles get only the MCP servers of the catalog. Pi keeps its servers. Without it,
                  the role prompt gives an order of preference with fallbacks and removes no tool,
-                 except the desktop tools of the computer-use module for read roles (SPAWN.md)
+                 except the desktop tools of the computer-use module for read roles and the tools
+                 of "Smaller session starts" (SPAWN.md)
   --unattended   claude write roles only: allow edits in advance.
                  The auto mode decides each shell command.
   --owner-word   a later word of the owner for this task or this role (rule 10 of roles/coordinator.md): a task-role
@@ -94,7 +95,7 @@ __doc__ = _common.edition_doc(__doc__)
 import free_review  # noqa: E402
 import handoff_text  # noqa: E402
 import model_table  # noqa: E402
-from _common import (COORDINATOR_LABEL, STATE_DIR, agent_info, api, catalog_lines, clip, coordinator_link, core_get, core_local, core_screen, core_project, core_role, core_role_tab, ensure_layout, error_code, exit_codes, hc, herdr,  # noqa: E402
+from _common import (COORDINATOR_LABEL, STATE_DIR, agent_info, api, catalog_lines, clip, coordinator_link, core_get, core_local, core_screen_shown, core_project, core_role, core_role_tab, ensure_layout, error_code, exit_codes, hc, herdr,  # noqa: E402
                      herdr_app_pane, live_agents, load_catalog, load_launch, make_name, mcp_servers, pane_label, panes, place_role_tab,
                      read_record, remove_record, require_backend, require_herdr_env, say_name, screen_tail, tabs, write_record)
 from role_models_text import ACCOUNTS, EXTRA_SLOTS, NOTICE_PREFIXES, REVIEWER_SLOTS, ROLES_SECTION, message_lines, slot_number  # noqa: E402
@@ -142,6 +143,9 @@ PI_DESKTOP_TOOLS = "computer_use_*"
 PI_MACOS_DESKTOP_TOOLS = ("find_roots", "observe_ui", "search_ui", "expand_ui", "inspect_ui", "act_ui",
                           "read_text", "wait_for", "launch_browser", "navigate_browser", "evaluate_browser")
 CLAUDE_DESKTOP_TOOLS = "mcp__plugin_computer-use-linux_computer-use-linux"
+# Tools that each session pays for at its start and that the kit does not use (SPAWN.md, "Smaller session starts").
+CLAUDE_UNUSED_TOOLS = "Workflow ReportFindings ListAgents"
+CLAUDE_TASK_UNUSED_TOOLS = CLAUDE_UNUSED_TOOLS + " ScheduleWakeup"  # a coordinator keeps it: /loop needs it
 
 
 def fail(msg, code=EXIT["invalid"]):
@@ -718,15 +722,27 @@ def in_code_span(head, rest):
     return False
 
 
+def before_agent_message(text):
+    """`text` up to the first message of an agent, which herdr-core types or pastes into the entry of the owner, for
+    example after a draft. The message starts at the first opener (FORWARDED_TAG) with an `</hc>` somewhere after it.
+
+    A fence, a block quote or a code span around the opener changes nothing: nothing marks where the draft ends, so
+    the message itself can make them. It can also quote each tag, so nothing says where it ends: all text from its
+    opener on goes, also text that the owner typed after it."""
+    last = text.rfind("</hc>")
+    openers = (tag.start() for tag in FORWARDED_TAG.finditer(text) if tag.start() < last and tag.group() != "</hc>")
+    return text[:next(openers, None)]
+
+
 def direct_lines(text):
-    """The lines of a message outside a forwarded block (without_forwarded), a fenced code block (handoff_text.unfenced,
-    the fence rule of the handoff file) and a block quote. A block quote is its lines that start with `>`: the next
-    other line starts a separate block.
+    """The lines of a message before the first message of an agent in it (before_agent_message), outside a fenced code
+    block (handoff_text.unfenced, the fence rule of the handoff file) and a block quote. A block quote is its lines that
+    start with `>`: the next other line starts a separate block.
 
     A message splits with message_lines (str.splitlines), at each line end of Python (also U+2028, U+0085 and form
     feed), not with the Markdown rule of the handoff file: a pasted line after such a character is its own line, so a
     quote mark or a role models prefix at its start counts. ask.py quotes a notice at the same line ends."""
-    for line in handoff_text.unfenced(message_lines(without_forwarded(text))):
+    for line in handoff_text.unfenced(message_lines(before_agent_message(text))):
         if not QUOTE.match(line):
             yield line
 
@@ -734,8 +750,8 @@ def direct_lines(text):
 def transcript_sources(path):
     """The role models sources of a Claude Code or Pi transcript, oldest first, or None when it cannot be read.
 
-    Each line of a message of the owner or of herdr-role-set that starts with a role models prefix, outside a fenced
-    code block and a block quote, gives one source. An entry with no time takes the time of the source before it.
+    Each line that direct_lines gives of a message of the owner or of herdr-role-set (owner_text) and that starts with
+    a role models prefix gives one source. An entry with no time takes the time of the source before it.
     """
     found, when = [], None
     try:
@@ -1137,9 +1153,37 @@ def program(r):
 RECALL_COMPRESS_VARIABLE = "OPENVIKING_RECALL_COMPRESS"
 
 
+# The variables that make the start of a session smaller, for each harness: (coordinator, task role).
+PI_MEMORY_TOOLS = "find,search,read,rule_search"
+START_VARIABLES = {
+    "claude": {"ENABLE_CLAUDEAI_MCP_SERVERS": ("false", "false"), "SLASH_COMMAND_TOOL_CHAR_BUDGET": ("12000", "12000")},
+    "pi": {"OPENVIKING_PI_TOOLS": (PI_MEMORY_TOOLS + ",remember,forget", PI_MEMORY_TOOLS)},
+}
+
+
+# Every variable that session_env can set. move.py keeps these of a session that it starts again.
+SESSION_VARIABLES = (*(key for values in START_VARIABLES.values() for key in values), RECALL_COMPRESS_VARIABLE,
+                     "TENANTEXT_LIMITS_MODEL", "TENANTEXT_CONTEXT_WINDOW", "TENANTEXT_PANE_COMPACT_AT_TOKENS")
+
+
+def start_env(r):
+    """The start variables of the harness. A value in the environment of the caller wins, also an empty one.
+
+    A pane that the kit started carries the kit value of its own role. That value is no choice of the caller: else
+    each worker of a Pi coordinator would get the tools of the coordinator.
+    """
+    env = {}
+    for key, values in START_VARIABLES.get(r["harness"], {}).items():
+        given = os.environ.get(key)
+        env[key] = values[r["role"] != "coordinator"] if given is None or given in values else given
+    return env
+
+
 def session_env(r):
-    """The task recall switch and any Pi token limits of the resolved launch."""
-    env = {} if r["session"] == "primary" else {RECALL_COMPRESS_VARIABLE: "off"}
+    """The start variables, the task recall switch and any Pi token limits of the resolved launch."""
+    env = start_env(r)
+    if r["session"] != "primary":
+        env[RECALL_COMPRESS_VARIABLE] = "off"
     limits = r.get("limits", {})
     if limits:
         env["TENANTEXT_LIMITS_MODEL"] = r["model"]
@@ -1472,11 +1516,13 @@ def system_prompt(r, cfg=None):
     return text
 
 
-def native_args(r, cfg, unattended, name, write=True, *, resources=None, prompt=None):
-    """Build the harness arguments.
+def native_args(r, cfg, unattended, name, write=True, *, resources=None, prompt=None, extra=()):
+    """Build the harness arguments. `extra`: the native arguments of the caller, which the caller adds itself.
 
-    Default: no tool is removed, except the desktop tools of the computer-use module for read
-    roles. The role prompt gives the order of preference.
+    Default: no tool is removed, except the unused tools of Claude Code and, for read roles, the desktop
+    tools of the computer-use module. The role prompt gives the order of preference.
+    A native --disallowedTools in `extra` replaces the list of unused tools, and no other limit: Claude Code adds
+    a second list to the first one, so the kit has to leave its own out.
     With strict: read roles lose the edit tools, and only Claude Code limits web roles to
     the MCP servers of the catalog. The catalog ships no MCP server; the machine file adds one.
     """
@@ -1522,6 +1568,8 @@ def native_args(r, cfg, unattended, name, write=True, *, resources=None, prompt=
         disallowed = [CLAUDE_DESKTOP_TOOLS] if r["access"] == "read" else []
         if strict and r["access"] == "read":
             disallowed = ["Edit Write NotebookEdit" + (" WebSearch WebFetch" if r["web"] else ""), *disallowed]
+        if not any(arg.partition("=")[0] in ("--disallowedTools", "--disallowed-tools") for arg in extra):
+            disallowed.append(CLAUDE_UNUSED_TOOLS if r["role"] == "coordinator" else CLAUDE_TASK_UNUSED_TOOLS)
         if disallowed:
             a += ["--disallowedTools", " ".join(disallowed)]
         if sub and r["access"] == "write" and unattended:
@@ -1890,9 +1938,9 @@ def app_tab(me, role):
     return tab, "the tab of the caller" if role == "coordinator" else f"the tab of the role '{role}'"
 
 
-def launch_argv(r, executable, args, cwd):
-    """The env, launcher and harness arguments that start an agent in a shell."""
-    setup = [f"{k}={v}" for k, v in session_env(r).items()]
+def launch_argv(r, executable, args, cwd, env=None):
+    """The env, launcher and harness arguments that start an agent in a shell. `env`: these variables, not session_env."""
+    setup = [f"{k}={v}" for k, v in (session_env(r) if env is None else env).items()]
     launcher = [executable]
     if cwd and os.path.isfile(os.path.join(cwd, ".credsync.json")):
         launcher = ["/bin/sh", os.path.join(HERE, "credsync-launch.sh"), executable]
@@ -1960,13 +2008,13 @@ def prepare_command(r, cfg, cwd, *, unattended, extra, write,
     prompt = system_prompt(r, cfg) if write else None
 
     def build(name):
-        args = native_args(r, cfg, unattended, name, write, resources=resources, prompt=prompt) + list(extra)
+        args = native_args(r, cfg, unattended, name, write, resources=resources, prompt=prompt, extra=extra) + list(extra)
         return executable, args, launch_argv(r, executable, args, cwd)
 
     return build
 
 
-def app_command(r, executable, args, cwd):
+def app_command(r, executable, args, cwd, env=None):
     """The program of the new terminal.
 
     herdr-core gives a new terminal its own environment, not the environment of the caller. An interactive
@@ -1974,7 +2022,24 @@ def app_command(r, executable, args, cwd):
     sets the variables of a task session and starts the agent.
     """
     shell = os.environ.get("SHELL") or "/bin/sh"
-    return [shell, "-ic", 'exec "$@"', shell, *launch_argv(r, executable, args, cwd)]
+    return [shell, "-ic", 'exec "$@"', shell, *launch_argv(r, executable, args, cwd, env)]
+
+
+def terminal_run(name, cwd, labels, *options):
+    """The `hc run` words, up to the program, that create the terminal of an agent."""
+    run = ["run", "--json", "--bg", "--keep", "--outlive-parent", *options, *(["--name", name] if name else []), "--cwd", cwd]
+    for key, value in labels.items():
+        run += ["--label", f"{key}={value}"]
+    return run
+
+
+def terminal_record(address, data, record):
+    """The pane record of the terminal `address`; `data` is the answer of its `hc run`."""
+    created = data.get("created_ms")
+    if not isinstance(created, int):
+        state, term = core_get(address)
+        created = term.get("created_ms") if state == "ok" else None
+    return dict(record, pane_id=address, created_at_epoch=time.time(), created_ms=created)
 
 
 def agy_ready_state(state, fresh, program):
@@ -2084,9 +2149,7 @@ def spawn_in_app(me, r, opts, cwd, build):
             if r["harness"] == "agy":
                 summary["first_message"] = agy_first_message(name, r["role"], r["session"])
             command = app_command(r, executable, args, cwd)
-            run = ["run", "--json", "--bg", "--keep", "--outlive-parent", "--name", name, "--cwd", cwd]
-            for key, value in labels.items():
-                run += ["--label", f"{key}={value}"]
+            run = terminal_run(name, cwd, labels)
             if taken:
                 print(f"spawn.py: name_taken for {taken}; retrying with {name}.", file=sys.stderr)
             else:
@@ -2104,12 +2167,8 @@ def spawn_in_app(me, r, opts, cwd, build):
                 continue
             fail(f"hc run gave {address or 'no address'} for {name}. "
                  f"Look for {name} in `hc ls` before you try again. {raw[:400]}", EXIT["failed"])
-    created = data.get("created_ms")
-    if not isinstance(created, int):
-        state, term = core_get(address)
-        created = term.get("created_ms") if state == "ok" else None
-    write_record(address, dict(summary, pane_id=address, owner_pane_id=me["address"],
-                               workspace_id=labels["herdr.space"], created_at_epoch=time.time(), created_ms=created))
+    write_record(address, terminal_record(address, data, dict(summary, owner_pane_id=me["address"],
+                                                              workspace_id=labels["herdr.space"])))
     state = app_wait(address, int(opts["start_timeout"]), agy=r["harness"] == "agy")
     if state == "exited":
         remove_record(address)
@@ -2123,7 +2182,7 @@ def spawn_in_app(me, r, opts, cwd, build):
     print(json.dumps(dict(out, status="blocked" if state == "blocked" else "no status yet")))
     print("The agent gave no ready status (for example a startup question such as folder trust). "
           f"Read it with `hc read {address}`, show a question to the user, and wait for the decision.", file=sys.stderr)
-    print_screen(lambda: core_screen(address, 40), f"hc read {address}")
+    print_screen(lambda: core_screen_shown(address, 40), f"hc read {address}")
     sys.exit(EXIT["startup_question"])
 
 

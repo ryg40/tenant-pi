@@ -11,7 +11,9 @@ address and must name the server of the remote (for http and https also its sche
 address comes from the URL of the remote. The token GITEA_TOKEN goes only to the server that this setting names;
 without the setting, no token is sent.
 
-The commit is the tip of the branch, which must be the same here and on the remote.
+The commit is the tip of the branch on the remote, and the local branch must be at it too. With --commit, the script
+reads that pushed commit, whatever the local branch is at. A repair also needs a checkout at it. The remote branch must
+stay at the commit: status and watch look again after each read of the checks, and a branch that moved gives exit 2.
 Only runs of the branch and its pull requests count. Another branch or tag can have checks of the same commit.
 When the script cannot tell them apart, it cannot read.
 
@@ -321,7 +323,7 @@ def choose_host(remote, branch):
 
 
 def resolve(args):
-    """`(host, full commit hash)` of the arguments, which keep the branch and the remote for the next read."""
+    """`(host, full commit hash)` of the arguments, which keep the branch, the remote and the commit for the next read."""
     branch = args.branch or git("symbolic-ref", "--quiet", "--short", "HEAD")
     if not branch:
         raise Unreadable("HEAD is on no branch; name --branch")
@@ -334,9 +336,6 @@ def resolve(args):
     if remote not in remotes:
         raise Unreadable(f"no remote {remote!r} ({', '.join(remotes) or 'this repository has none'})")
     args.branch, args.remote = branch, remote
-    commit = git("rev-parse", "--verify", f"refs/heads/{branch}")
-    if not commit:
-        raise Unreadable(f"no branch {branch!r} here")
     listed = run("git", "ls-remote", "--heads", "--tags", remote)
     if listed.returncode:
         raise Unreadable(f"git ls-remote {remote}: {listed.stderr.strip()[:300]}", final=False)
@@ -344,9 +343,17 @@ def resolve(args):
     refs = {ref.removesuffix("^{}"): tip for tip, ref in (line.split("\t") for line in listed.stdout.splitlines())}
     if f"refs/tags/{branch}" in refs:
         raise Unreadable(f"{remote} has a tag and a branch {branch}, and the host names their runs alike")
-    pushed = refs.pop(f"refs/heads/{branch}", "no commit")
-    if pushed != commit:
-        raise Unreadable(f"{branch} is at {commit} here and at {pushed} on {remote}")
+    commit = refs.pop(f"refs/heads/{branch}", None)
+    if not commit:
+        raise Unreadable(f"{remote} has no branch {branch!r}")
+    if args.commit:
+        if commit != args.commit:
+            raise Unreadable(f"{branch} is at {commit} on {remote}, not at {args.commit}")
+    elif commit != (local := git("rev-parse", "--verify", "--quiet", f"refs/heads/{branch}")):
+        here = f"{branch} is at {local} here" if local else f"no branch {branch!r} is here"
+        raise Unreadable(f"{here}, and {remote} has it at {commit}. To read that commit, add --commit {commit}. "
+                         "A repair also needs a checkout at it")
+    args.commit = commit
     host = choose_host(remote, branch)
     host.shared = [ref.split("/", 2)[2] for ref, tip in refs.items() if tip == commit]
     return host, commit
@@ -403,6 +410,7 @@ def save_logs(host, commit):
     if not jobs:
         print(f"no failed job of commit {commit} on {host.label}; another failed check has only its link in status")
         return NONE
+    print(f"logs of commit {commit} of {host.branch} on {host.label}")
     folder, code = Path(tempfile.mkdtemp(prefix="ci-logs-")), UNREADABLE
     for job in jobs:
         print(f"{job.state:<9} job {job.id}  {plain(job.name)}  {plain(job.url)}")
@@ -425,6 +433,12 @@ def positive(text):
     return value
 
 
+def full_hash(text):
+    if not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", text.lower()):
+        raise argparse.ArgumentTypeError("must be a full commit hash")
+    return text.lower()
+
+
 def time_up(*_):
     raise TimeUp
 
@@ -434,6 +448,9 @@ def main(argv=None):
     parser.add_argument("command", choices=("status", "watch", "logs"))
     parser.add_argument("--remote", help="the Git remote whose host is read")
     parser.add_argument("--branch", help="default: the current branch")
+    parser.add_argument("--commit", action="append", type=full_hash, metavar="HASH",
+                        help="the full hash of the pushed commit to read, whatever the local branch is at; "
+                             "a repair also needs a checkout at it")
     parser.add_argument("--require", action="append", default=[], metavar="NAME",
                         help="a check that must exist and pass, as the output names it; * matches any text; repeatable; "
                              "`gh pr checks NUMBER --required -R OWNER/REPO` lists those of a GitHub pull request")
@@ -441,6 +458,9 @@ def main(argv=None):
                         help="time limit of the whole command in seconds (default: 3600)")
     parser.add_argument("--interval", type=positive, default=30, help="pause between two reads in seconds (default: 30)")
     args = parser.parse_args(argv)
+    if args.commit and len(args.commit) > 1:
+        parser.error("--commit can stand only one time; after a push, the new hash replaces the old one")
+    args.commit = args.commit[0] if args.commit else None
     signal.signal(signal.SIGALRM, time_up)
     try:
         signal.setitimer(signal.ITIMER_REAL, args.timeout)
@@ -448,13 +468,14 @@ def main(argv=None):
             return save_logs(*resolve(args))
         host = commit = None
 
-        def read():  # the refs can change during a watch
+        def read():
             nonlocal host, commit
-            host, tip = resolve(args)
-            if commit not in (None, tip):
-                raise Unreadable(f"{host.branch} moved from {commit} to {tip}")
-            commit = tip
-            return judge(host.checks(commit), args.require)
+            host, commit = resolve(args)
+            result = judge(host.checks(commit), args.require)
+            # The refs can change while the host answers; resolve refuses a branch that moved.
+            if resolve(args)[0].shared != host.shared:
+                raise Unreadable(f"the other refs at commit {commit} changed during the read", final=False)
+            return result
 
         code, checks = watch(read, args.interval) if args.command == "watch" else read()
         signal.setitimer(signal.ITIMER_REAL, 0)

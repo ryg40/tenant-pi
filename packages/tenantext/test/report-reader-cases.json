@@ -199,8 +199,39 @@
       "class": "ambiguous"
     },
     {
-      "name": "detailed syntax 2 with a condition that holds a colon",
-      "text": "The notes are ready, and the check passes (12 pass, 0 fail).\n\n---\n\n## Agent\n\n- **[A]** *After 09:00:* Read the notes.",
+      "name": "detailed syntax 2 with a time in the conditions",
+      "text": "The notes are ready, and the check passes (12 pass, 0 fail).\n\n---\n\n## Owner\n\n- **[A]** *Before 08:45 UTC (03:45 EST) on 25 Dec:* Do: Check the load.\n\n## Agent\n\n- **[B]** *After 09:00:* Read the notes.",
+      "class": "report",
+      "draft": null,
+      "actions": [{"label":"A","actor":"Owner","condition":"Before 08:45 UTC (03:45 EST) on 25 Dec","text":"Check the load."},{"label":"B","actor":"Agent","condition":"After 09:00","text":"Read the notes."}]
+    },
+    {
+      "name": "detailed syntax 2 with a colon in a condition that is not in a time",
+      "text": "The notes are ready, and the check passes (12 pass, 0 fail).\n\n---\n\n## Agent\n\n- **[A]** *After step 3: the review:* Read the notes.",
+      "class": "ambiguous"
+    },
+    {
+      "name": "detailed syntax 1 with a time in a condition",
+      "text": "The notes are ready, and the check passes (12 pass, 0 fail).\n\n## Next\n\n- **[A]** Agent, after 09:00: Read the notes.",
+      "class": "report",
+      "draft": null,
+      "actions": [{"label":"A","actor":"Agent","condition":"after 09:00","text":"Read the notes."}]
+    },
+    {
+      "name": "detailed syntax 1 with a colon in a condition that is not in a time",
+      "text": "The notes are ready, and the check passes (12 pass, 0 fail).\n\n## Next\n\n- **[A]** Agent, after step:3: Read the notes.",
+      "class": "ambiguous"
+    },
+    {
+      "name": "compact syntax 2 with a time in a condition and in the texts",
+      "text": "**REPORT 1** The notes are ready\n- **[1]** Done: The notes are on the branch.\n**Next:**\n- **[a]** Agent, after 09:00: 10:30 is the end.\n- **[b]** Agent, after step 3: 5 checks: all at 08:45.",
+      "class": "report",
+      "draft": null,
+      "actions": [{"label":"a","actor":"Agent","condition":"after 09:00","text":"10:30 is the end."},{"label":"b","actor":"Agent","condition":"after step 3","text":"5 checks: all at 08:45."}]
+    },
+    {
+      "name": "compact syntax 2 with a colon in a condition that is not in a time",
+      "text": "**REPORT 1** The notes are ready\n- **[1]** Done: The notes are on the branch.\n**Next:**\n- **[a]** Agent, after step:3: Read the notes.",
       "class": "ambiguous"
     },
     {

@@ -9,6 +9,8 @@ import { join, resolve } from "node:path";
 import { performance } from "node:perf_hooks";
 import test, { beforeEach } from "node:test";
 import { fileURLToPath } from "node:url";
+import { checkDeciderKeys } from "../../memory-chain/tests/decider-key-cases.ts";
+import { scoreRowWithDecider } from "../owner-popup/decider.ts";
 import { A2UI_DRAFT_KEY, checkA2uiMessages } from "../../walkr/src/a2ui.js";
 import { buildSurfaceSpec, effectiveAnswer, formatSendLine, renderedButtonSpecs, sendableRows, surfaceIdFor, toCreateSurfaceMessages, toReplaceSurfaceMessages, type A2uiComponent, type CoordinatorGroup, type RowViewState, type SurfaceState } from "../owner-popup/a2ui.ts";
 import { createHcClient, createProducer, RETIRED_ROLE, roleOfTerminal, spaceOfTerminal, type HcClient, type TerminalRecord } from "../owner-popup/producer.ts";
@@ -18,6 +20,23 @@ import { PLAIN_LANGUAGE_LINE } from "../src/rules.ts";
 
 // The eight harm-guarding tests of PLAN-3 section 5, and test 9 for the receipt of a delivered answer.
 // Uses local fake servers, fake executables / in-memory fakes, and in-process WebSocket clients.
+
+test("the popup refreshes the private decider key for each row", async (t) => {
+	const original = process.env;
+	t.after(() => { process.env = original; });
+	const row = { label: "A", text: "choose", candidates: [{ id: "a", text: "yes" }] };
+	await checkDeciderKeys(t, async (env, apiKey) => {
+		process.env = env;
+		let header;
+		const fetchImpl: typeof fetch = async (_, init) => {
+			header = new Headers(init?.headers).get("Authorization") ?? undefined;
+			return Response.json({ answers: { rank: { probabilities: { a: 1 } }, risk: { noul: 0 } } });
+		};
+		const result = await scoreRowWithDecider({ apiKey, fetchImpl }, "", row);
+		assert.ok(result && !JSON.stringify(result).includes("marker"));
+		return header;
+	});
+});
 
 const HERE = fileURLToPath(new URL(".", import.meta.url));
 const HOOK_SCRIPT = resolve(HERE, "../claude-code/scripts/owner-popup-hook.mjs");
@@ -69,7 +88,7 @@ function spawnSync(file: string, args: string[], options: SpawnSyncOptionsWithSt
 function makeTempDir(t: test.TestContext, prefix: string): string {
 	const dir = mkdtempSync(join(tmpdir(), prefix));
 	// This `after` hook runs first, and a throw makes node skip the later ones: the producer stays open and the process
-	// never ends. A fake `hc schema` child can still write its log here (ENOTEMPTY), so retry, and never throw.
+	// never ends. A fake `hc` child can still write its log here (ENOTEMPTY), so retry, and never throw.
 	t.after(() => {
 		try {
 			rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 20 });
@@ -215,7 +234,7 @@ function makeMemoryHc(initialRecord: TerminalRecord | null) {
 	const sends: Array<{ address: string; text: string }> = [];
 	const client: HcClient = {
 		async get() {
-			return current ? { ...current } : null;
+			return current ? { instance: "same", ...current } : null;
 		},
 		async send(address, text) {
 			sends.push({ address, text });
@@ -238,6 +257,8 @@ interface FakeHcCall {
 
 interface FakeHcControl {
 	binPath: string;
+	/** The text that `hc read` gives; empty at the start. */
+	setScreen(text: string): void;
 	setTerminal(record: Record<string, unknown> | null): void;
 	readCalls(): FakeHcCall[];
 }
@@ -246,20 +267,15 @@ interface FakeHcControl {
 function makeFakeHc(
 	dir: string,
 	initialRecord: Record<string, unknown> | null,
-	opts: {
-		schema?: unknown;
-		refuseNoDraftWait?: boolean;
-		recordAtRefusal?: Record<string, unknown> | null;
-		turnStartBeforeRefusal?: { path: string; address: string };
-		/** The refused flagged child waits until this file exists (at most 8 seconds) before it refuses. */
-		holdRefusalUntil?: string;
-	} = {},
+	sendReply: Record<string, unknown> = { started: true },
 ): FakeHcControl {
 	const binDir = join(dir, "bin");
 	mkdirSync(binDir, { recursive: true });
 	const stateFile = join(dir, "hc-state.json");
 	const logFile = join(dir, "hc-calls.jsonl");
+	const screenFile = join(dir, "hc-screen.txt");
 	const binPath = join(binDir, "hc");
+	writeFileSync(screenFile, "");
 
 	const setTerminal = (record: Record<string, unknown> | null) => {
 		writeFileSync(stateFile, JSON.stringify({ terminal: record }));
@@ -270,7 +286,7 @@ function makeFakeHc(
 		binPath,
 		[
 			"#!/usr/bin/env node",
-			'import { appendFileSync, existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";',
+			'import { appendFileSync, readFileSync } from "node:fs";',
 			`const stateFile = ${JSON.stringify(stateFile)};`,
 			`const logFile = ${JSON.stringify(logFile)};`,
 			"const args = process.argv.slice(2);",
@@ -279,31 +295,17 @@ function makeFakeHc(
 			'  const data = JSON.parse(readFileSync(stateFile, "utf8")).terminal;',
 			// As herdr-core: a terminal that does not exist gives an error of the kind `not_found` on stderr, exit 3.
 			'  if (!data) { process.stderr.write(JSON.stringify({ error: { kind: "not_found", message: "no terminal" } }) + "\\n"); process.exit(3); }',
-			'  process.stdout.write(JSON.stringify(data) + "\\n");',
+			'  process.stdout.write(JSON.stringify({ pid: 1, created_ms: 1, ...data }) + "\\n");',
 			"  process.exit(0);",
 			"}",
-			`const schema = ${JSON.stringify(opts.schema === undefined ? null : JSON.stringify(opts.schema))};`,
-			'if (args[0] === "schema" && schema !== null) {',
-			"  process.stdout.write(schema);",
+			// As a herdr-core whose `terminal.send` has the option `--no-draft-wait`.
+			'if (args[0] === "schema") {',
+			'  process.stdout.write(JSON.stringify({ methods: [{ name: "terminal.send", params: [{ name: "no_draft_wait" }] }] }));',
 			"  process.exit(0);",
 			"}",
-			`if (args[0] === "send" && args.includes("--no-draft-wait") && ${opts.refuseNoDraftWait === true}) {`,
-			opts.recordAtRefusal === undefined ? "" : `  writeFileSync(stateFile, ${JSON.stringify(JSON.stringify({terminal: opts.recordAtRefusal}))});`,
-			`  const hold = ${JSON.stringify(opts.holdRefusalUntil ?? null)};`,
-			"  const holdEnd = Date.now() + 8000;",
-			"  while (hold && !existsSync(hold) && Date.now() < holdEnd) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);",
-			`  const event = ${JSON.stringify(opts.turnStartBeforeRefusal ?? null)};`,
-			// The time of the refusal, so the event is newer than the report. A rename publishes the whole file at once.
-			"  if (event) {",
-			'    const tmp = event.path + ".tmp-" + process.pid;',
-			'    writeFileSync(tmp, JSON.stringify({ type: "turn_start", address: event.address, timeMs: Date.now() }), { mode: 0o600 });',
-			"    renameSync(tmp, event.path);",
-			"  }",
-			'  process.stderr.write(JSON.stringify({ error: { kind: "usage", message: "unexpected argument" } }) + "\\n");',
-			"  process.exit(2);",
-			"}",
+			`if (args[0] === "read") { process.stdout.write(JSON.stringify({ text: readFileSync(${JSON.stringify(screenFile)}, "utf8"), complete: true })); process.exit(0); }`,
 			'if (args[0] === "send") {',
-			'  process.stdout.write("{\\"ok\\":true}\\n");',
+			`  process.stdout.write(${JSON.stringify(`${JSON.stringify(sendReply)}\n`)});`,
 			"  process.exit(0);",
 			"}",
 			"process.exit(2);",
@@ -314,6 +316,7 @@ function makeFakeHc(
 
 	return {
 		binPath,
+		setScreen: (text) => writeFileSync(screenFile, text),
 		setTerminal,
 		readCalls() {
 			if (!existsSync(logFile)) return [];
@@ -1131,7 +1134,7 @@ test("5. every producer A2UI message for the fixtures passes checkA2uiMessages a
 		port: 0,
 		printOnly: true,
 		onPrint: () => {},
-		decider: { baseUrl: fakeDecider.url },
+		decider: { apiKey: "", baseUrl: fakeDecider.url },
 		writer: { piBin: fakePi.binPath, piAgentDir: fakeAgentDir },
 	});
 	t.after(() => producer.close());
@@ -1309,7 +1312,7 @@ test("6. broken writer output and down, slow, or malformed decider keep earlier 
 	const producer = await createProducer({
 		port: 0,
 		printOnly: true,
-		decider: { baseUrl: flakyDecider.url, rowTimeoutMs: 60, phaseTimeoutMs: 150 },
+		decider: { apiKey: "", baseUrl: flakyDecider.url, rowTimeoutMs: 60, phaseTimeoutMs: 150 },
 		writer: { piBin: fakePi.binPath, piAgentDir: fakeAgentDir, maxChars: 4000, timeoutMs: 5000 },
 	});
 	t.after(() => producer.close());
@@ -1387,7 +1390,7 @@ test("7. a risky row gets no recommended mark, rejects old-revision confirm, and
 		port: 0,
 		printOnly: true,
 		onPrint: (line) => printed.push(line),
-		decider: { baseUrl: deciderUp.url },
+		decider: { apiKey: "", baseUrl: deciderUp.url },
 		writer: false,
 	});
 	t.after(() => producerUp.close());
@@ -1887,7 +1890,7 @@ function makeUnknownFirstHc(record: TerminalRecord) {
 	const delivered: string[] = [];
 	const client: HcClient = {
 		async get() {
-			return { ...record };
+			return { instance: "same", ...record };
 		},
 		async send(_address, text) {
 			attempts.push(text);
@@ -1898,6 +1901,44 @@ function makeUnknownFirstHc(record: TerminalRecord) {
 	};
 	return { client, attempts, delivered };
 }
+
+test("12b. an answer that starts no turn keeps its rows, and the next press sends the same line", async (t) => {
+	const dir = makeTempDir(t, "owner-popup-t12b-");
+	const fakeHc = makeFakeHc(dir, { address: "t14q", state: "live", status: { state: "done" }, labels: { "skill.role": "coordinator" } }, { started: false });
+	const producer = await createProducer({ port: 0, stateDir: join(dir, "state"), hc: createHcClient(fakeHc.binPath), decider: false, writer: false });
+	t.after(() => producer.close());
+	await producer.addReport({ address: "t14q", reportText: MOCKUP_FIXTURE, skipRoleCheck: true });
+	await choose(producer, "t14q", "o1");
+	const rows = producer.getState().coordinators[0].rows.length;
+	const press = () => producer.handleRawAction(buildButtonAction(producer.getState(), "send", { targetCoordinator: "t14q" }));
+	assert.equal((await press()).handled, false);
+	assert.equal(producer.getState().coordinators[0].rows.length, rows);
+	await press();
+	const sends = fakeHc.readCalls().filter((c) => c.args[0] === "send").map((c) => parseHcSendArgs(c.args).message);
+	assert.equal(sends.length, 2);
+	assert.equal(sends[1], sends[0]);
+});
+
+test("12c. an open panel of Claude Code gets no answer and the rows stay", async (t) => {
+	const dir = makeTempDir(t, "owner-popup-t12c-");
+	const fakeHc = makeFakeHc(dir, { address: "t14q", state: "live", status: { state: "done", app: "claude-code" }, labels: { "skill.role": "coordinator" } });
+	const producer = await createProducer({ port: 0, stateDir: join(dir, "state"), hc: createHcClient(fakeHc.binPath), decider: false, writer: false });
+	t.after(() => producer.close());
+	await producer.addReport({ address: "t14q", reportText: MOCKUP_FIXTURE, skipRoleCheck: true });
+	await choose(producer, "t14q", "o1");
+	const rows = producer.getState().coordinators[0].rows.length;
+	const press = () => producer.handleRawAction(buildButtonAction(producer.getState(), "send", { targetCoordinator: "t14q" }));
+	const sends = () => fakeHc.readCalls().filter((c) => c.args[0] === "send").length;
+	const rule = "─".repeat(40);
+	const box = `${rule}\n❯ \n${rule}\n  footer`;
+	fakeHc.setScreen(`history\n${rule}\n  1. Yes\n\n  enter to confirm · esc to cancel\n${box}`);
+	assert.equal((await press()).handled, false);
+	assert.equal(sends(), 0);
+	assert.equal(producer.getState().coordinators[0].rows.length, rows);
+	fakeHc.setScreen(`history\n${box}`);
+	assert.equal((await press()).handled, true);
+	assert.equal(sends(), 1);
+});
 
 // Test 13: a retry whose first receipt could expire before arrival is a new send with a new receipt.
 test("13. a retry after an unknown send whose receipt is past its use limit sends a line whose receipt verifies", async (t) => {
@@ -1936,7 +1977,7 @@ test("14. a new Stop report during a held send aborts it, and the old line is no
 		writer: false,
 		hc: {
 			async get(address) {
-				return { address, state: "live", agentStatus: "idle", role: "coordinator" };
+				return { address, instance: "same", state: "live", agentStatus: "idle", role: "coordinator" };
 			},
 			// Like a draft hold: the send resolves only on abort or on release.
 			send(_address, text, signal) {
@@ -2018,7 +2059,7 @@ test("15b. a retry after an old unknown send whose receipt is gone keeps its row
 	const sends: Array<{ address: string; text: string }> = [];
 	const hc: HcClient = {
 		async get(address) {
-			return { address, state: "live", agentStatus: "idle", role: "coordinator" };
+			return { address, instance: "same", state: "live", agentStatus: "idle", role: "coordinator" };
 		},
 		async send(address, text) {
 			sends.push({ address, text });
@@ -2074,12 +2115,12 @@ function drawnComponents(messages: readonly Record<string, unknown>[], surfaceId
 }
 
 /** A fake `hc` whose send waits for `release` while `hold` is set, then gives `result`. */
-function makeHeldHc(result: { ok: boolean; code: number; detail: string }) {
+function makeHeldHc(result: Awaited<ReturnType<HcClient["send"]>>) {
 	const attempts: string[] = [];
 	const control = { hold: true, release: () => {} };
 	const client: HcClient = {
 		async get(address) {
-			return { address, state: "live", agentStatus: "idle", role: "coordinator" };
+			return { address, instance: "same", state: "live", agentStatus: "idle", role: "coordinator" };
 		},
 		send(_address, text) {
 			attempts.push(text);
@@ -2112,11 +2153,30 @@ test("16. an accepted press shows a pending form with no button, and a second pr
 	assert.equal(drawn.some((c) => c.component === "Button" || c.component === "ChoicePicker"), false);
 	assert.equal(renderedButtonSpecs(producer.getState().coordinators[0]).size, 0);
 
-	// A second press of the stale Send button waits behind the held send and is refused after it.
+	// A second press of the stale Send button is refused.
 	const second = producer.handleRawAction(pressText);
 	fakeHc.control.release();
 	assert.equal((await press).handled, true);
 	assert.equal((await second).handled, false);
+	assert.equal(fakeHc.attempts.length, 1);
+});
+
+// Test 16b: the second press must not run after the first result as a retry that nobody decided.
+test("16b. a second press during a send that ends unknown is refused and sends nothing", async (t) => {
+	const dir = makeTempDir(t, "owner-popup-t16b-");
+	const fakeHc = makeHeldHc({ ok: false, code: 1, unknown: true, detail: "no result" });
+	const producer = await createProducer({ port: 0, stateDir: join(dir, "state"), hc: fakeHc.client, decider: false, writer: false });
+	t.after(() => producer.close());
+	await producer.addReport({ address: "t16q", reportText: MOCKUP_FIXTURE, skipRoleCheck: true });
+	await choose(producer, "t16q", "o1");
+	const pressText = buildButtonAction(producer.getState(), "send", { targetCoordinator: "t16q" });
+	const first = producer.handleRawAction(pressText);
+	await waitUntil(() => fakeHc.attempts.length === 1, "send held");
+	const second = producer.handleRawAction(pressText);
+	fakeHc.control.hold = false;
+	fakeHc.control.release();
+	assert.equal((await first).reason, "hc-send-unknown");
+	assert.equal((await second).reason, "send-in-flight");
 	assert.equal(fakeHc.attempts.length, 1);
 });
 
@@ -2198,72 +2258,46 @@ test("19. the old order (Agent rows first) is accepted and gives the same owner 
 	assert.deepEqual(unlabeled(agentFirst.rows), unlabeled(ownerFirst.rows));
 });
 
-/** A `hc schema` answer whose `terminal.send` has (or lacks) the parameter `no_draft_wait`. */
-function hcSchema(withNoDraftWait: boolean): unknown {
-	const params = [{ name: "caller" }, { name: "force" }, ...(withNoDraftWait ? [{ name: "no_draft_wait" }] : [])];
-	return { methods: [{ name: "terminal.get", params: [{ name: "no_draft_wait" }] }, { name: "terminal.send", params }] };
-}
-
-/** Make one producer with a fake `hc`, press Send for one coordinator, and give the press result and the send calls. */
-async function pressWithFakeHc(
-	t: test.TestContext,
-	name: string,
-	opts: { schema?: unknown; refuseNoDraftWait?: boolean; turnStartBeforeFallback?: boolean; recordAtRefusal?: Record<string, unknown> | null },
-): Promise<{ handled: boolean; sends: string[][]; line: string }> {
-	const dir = makeTempDir(t, `owner-popup-${name}-`);
+// Test 20: `--no-draft-wait` submits the unsent text of the owner, so the send never carries it, also on an hc that has it.
+test("20. a press never sends with --no-draft-wait, also when hc schema has the option", async (t) => {
+	const dir = makeTempDir(t, "owner-popup-t20-");
 	const address = "t20n";
-	const eventsDir = join(dir, "events");
-	// The refused flagged child writes a turn-start event of the address before it exits, as a typed line would.
-	const turnStartBeforeRefusal = opts.turnStartBeforeFallback ? { path: join(eventsDir, `turn-start-${address}.json`), address } : undefined;
-	const fakeHc = makeFakeHc(dir, { address, pid: 42, created_ms: 77, state: "live", status: { state: "idle" }, labels: { "skill.role": "coordinator", "herdr.space": "s1" } }, { ...opts, turnStartBeforeRefusal });
-	const hc = createHcClient(fakeHc.binPath);
-	const producer = await createProducer({ port: 0, stateDir: join(dir, "state"), eventsDir, hc, decider: false, writer: false });
+	const fakeHc = makeFakeHc(dir, { address, state: "live", status: { state: "idle" }, labels: { "skill.role": "coordinator" } });
+	const producer = await createProducer({ port: 0, stateDir: join(dir, "state"), hc: createHcClient(fakeHc.binPath), decider: false, writer: false });
 	t.after(() => producer.close());
 	await producer.addReport({ address, reportText: MOCKUP_FIXTURE, skipRoleCheck: true });
 	await choose(producer, address, "o1");
-	// The press reads the kept answer with no wait: let the background `hc schema` check end first.
-	await hc.refreshNoDraftWait?.();
-	const res = await producer.handleRawAction(
-		buildButtonAction(producer.getState(), "send", { targetCoordinator: address }),
-	);
+	assert.equal((await press(producer, "send", { targetCoordinator: address })).handled, true);
 	const sends = fakeHc.readCalls().filter((c) => c.args[0] === "send").map((c) => c.args);
-	return { handled: res.handled, sends, line: sends[0]?.[2] ?? "" };
-}
-
-// Test 20: a press skips the draft hold only on a core whose schema has the option; else the arguments stay plain.
-test("20. a press adds --no-draft-wait only when hc schema has no_draft_wait on terminal.send", async (t) => {
-	const withOption = await pressWithFakeHc(t, "t20a", { schema: hcSchema(true) });
-	assert.equal(withOption.sends.length, 1);
-	assert.equal(withOption.sends[0].includes("--no-draft-wait"), true);
-
-	const withoutOption = await pressWithFakeHc(t, "t20b", { schema: hcSchema(false) });
-	assert.equal(withoutOption.sends.length, 1);
-	assert.equal(withoutOption.sends[0].includes("--no-draft-wait"), false);
+	assert.equal(sends.length, 1);
+	assert.equal(sends[0].includes("--no-draft-wait"), false);
+	const sent = parseHcSendArgs(sends[0]);
+	assert.equal(sent.target, address);
+	assert.deepEqual(sentLabels(sent.message), ["B"]);
+	assert.equal(fakeHc.readCalls().some((c) => c.args[0] === "schema"), false);
 });
 
-// Test 21: an old client refuses the flag with a usage error and sends nothing; the press sends one plain line.
-test("21. a usage refusal of --no-draft-wait leads to one plain send, and the press succeeds", async (t) => {
-	const press = await pressWithFakeHc(t, "t21", { schema: hcSchema(true), refuseNoDraftWait: true });
-	assert.equal(press.handled, true);
-	assert.equal(press.sends.length, 2);
-	assert.equal(press.sends[0].includes("--no-draft-wait"), true);
-	assert.equal(press.sends[1].includes("--no-draft-wait"), false);
-
-	// A turn-start during the refused flagged child: the plain send does not start.
-	const locked = await pressWithFakeHc(t, "t21b", { schema: hcSchema(true), refuseNoDraftWait: true, turnStartBeforeFallback: true });
-	assert.equal(locked.handled, false);
-	assert.equal(locked.sends.length, 1);
-	assert.equal(locked.sends[0].includes("--no-draft-wait"), true);
-});
-
-test("compatibility retry needs the same identified live coordinator", async (t) => {
-	const term = { address: "t20n", pid: 42, created_ms: 77, state: "live", labels: { "skill.role": "coordinator", "herdr.space": "s1" } };
-	for (const recordAtRefusal of [null, { ...term, labels: { ...term.labels, "skill.role": RETIRED_ROLE } },
-		{ ...term, labels: { where: "demo / 1" } }, { ...term, created_ms: 78 }, { ...term, pid: undefined }]) {
-		const res = await pressWithFakeHc(t, "retry-identity", { schema: hcSchema(true), refuseNoDraftWait: true, recordAtRefusal });
-		assert.equal(res.handled, false);
-		assert.equal(res.sends.length, 1);
+// Test 21: the terminal of the report gets the answer, and no other program or role at the same address does.
+test("21. a press sends nothing when the terminal is not provably the coordinator of the report", async (t) => {
+	const dir = makeTempDir(t, "owner-popup-t21-");
+	const address = "t21c";
+	const record = { address, pid: 10, created_ms: 5, state: "live", status: { state: "idle" }, labels: { "skill.role": "coordinator" } };
+	const fakeHc = makeFakeHc(dir, record);
+	const producer = await createProducer({ port: 0, stateDir: join(dir, "state"), hc: createHcClient(fakeHc.binPath), decider: false, writer: false });
+	t.after(() => producer.close());
+	const sends = () => fakeHc.readCalls().filter((c) => c.args[0] === "send").length;
+	await producer.addReport({ address, reportText: MOCKUP_FIXTURE, skipRoleCheck: true });
+	await choose(producer, address, "o1");
+	for (const change of [{ pid: 11 }, { created_ms: 6 }, { pid: null }, { state: undefined }, { labels: { "skill.role": "worker" } }]) {
+		fakeHc.setTerminal({ ...record, ...change });
+		assert.equal((await press(producer, "send", { targetCoordinator: address })).reason, "terminal-unverified");
+		assert.equal(rowByLabel(producer.getState(), "B").selectedOptionId, "o1");
 	}
+	assert.equal(sends(), 0);
+	// A reload keeps the process; the status, the name and the program in the foreground can change.
+	fakeHc.setTerminal({ ...record, name: "renamed", status: { state: "working" }, foreground: { pid: 12 } });
+	assert.equal((await press(producer, "send", { targetCoordinator: address })).handled, true);
+	assert.equal(sends(), 1);
 });
 
 // Test 22: Send sends only the checked rows; the row that was not checked stays, and the locked surface cannot send.
@@ -2421,7 +2455,7 @@ test("24. after a locked surface, a new row with the text of a kept row takes ov
 		return Response.json(buildDeciderScorePayload(body, (keys) => Object.fromEntries(keys.map((k) => [k, 0.25])), () => 0.9));
 	}) as typeof fetch;
 	const modelHc = makeMemoryHc({ address: "t24m", state: "live", agentStatus: "idle", role: "coordinator" });
-	const modelProducer = await createProducer({ port: 0, stateDir: join(dir, "state-model"), hc: modelHc.client, decider: { fetchImpl, rowTimeoutMs: 5000, phaseTimeoutMs: 5000 }, writer: false });
+	const modelProducer = await createProducer({ port: 0, stateDir: join(dir, "state-model"), hc: modelHc.client, decider: { apiKey: "", fetchImpl, rowTimeoutMs: 5000, phaseTimeoutMs: 5000 }, writer: false });
 	t.after(() => modelProducer.close());
 	const modelReport = report(["Apply the billing change now, or wait until Monday."]);
 	await modelProducer.addReport({ address: "t24m", reportText: modelReport, skipRoleCheck: true });
@@ -2486,7 +2520,9 @@ test("25. a row that becomes risky during the lookup of a press is not in the li
 	const lookupHeld = new Promise<void>((done) => {
 		releaseLookup = done;
 	});
-	let lookups = 0;
+	// Set directly before the press: no count of the lookups of the setup.
+	let holdLookups = false;
+	let lookupHolds = false;
 	const sends: string[] = [];
 	const fetchImpl = (async (url: string | URL | Request, init?: RequestInit) => {
 		if (new URL(String(url)).pathname === "/health") return Response.json({ ok: true });
@@ -2499,13 +2535,15 @@ test("25. a row that becomes risky during the lookup of a press is not in the li
 	const producer = await createProducer({
 		port: 0,
 		stateDir: join(dir, "state"),
-		decider: { fetchImpl, rowTimeoutMs: 5000, phaseTimeoutMs: 5000 },
+		decider: { apiKey: "", fetchImpl, rowTimeoutMs: 5000, phaseTimeoutMs: 5000 },
 		writer: false,
 		hc: {
 			async get(address) {
-				lookups += 1;
-				await lookupHeld;
-				return { address, state: "live", agentStatus: "idle", role: "coordinator" };
+				if (holdLookups) {
+					lookupHolds = true;
+					await lookupHeld;
+				}
+				return { address, instance: "same", state: "live", agentStatus: "idle", role: "coordinator" };
 			},
 			async send(_address, text) {
 				sends.push(text);
@@ -2518,8 +2556,9 @@ test("25. a row that becomes risky during the lookup of a press is not in the li
 	await producer.addReport({ address: "t25r", reportText: THREE_ROWS_REPORT, skipRoleCheck: true });
 	await choose(producer, "t25r", "o1", "A");
 	await choose(producer, "t25r", "o1", "B");
+	holdLookups = true;
 	const sending = press(producer, "send", { targetCoordinator: "t25r" });
-	await waitUntil(() => lookups === 1, "lookup of the press");
+	await waitUntil(() => lookupHolds, "lookup of the press");
 	releaseScore();
 	await waitUntil(() => rowByLabel(producer.getState(), "A").row.risky, "late risk of row A");
 	releaseLookup();
@@ -2534,51 +2573,6 @@ test("25. a row that becomes risky during the lookup of a press is not in the li
 		),
 		true,
 	);
-
-	// The same late risk while the refused flagged child runs: the check before the plain send stops it.
-	let releasePlainScore = () => {};
-	const plainScoreHeld = new Promise<void>((done) => {
-		releasePlainScore = done;
-	});
-	const plainFetch = (async (url: string | URL | Request, init?: RequestInit) => {
-		if (new URL(String(url)).pathname === "/health") return Response.json({ ok: true });
-		const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
-		const lateRisk = String((body.state as { prompt?: string }).prompt).includes("Keep the percent");
-		if (lateRisk) await plainScoreHeld;
-		return Response.json(buildDeciderScorePayload(body, (keys) => Object.fromEntries(keys.map((k) => [k, 0.25])), () => (lateRisk ? 0.9 : 0)));
-	}) as typeof fetch;
-	const releaseFile = join(dir, "release-refusal");
-	const fakeHc = makeFakeHc(
-		dir,
-		{ address: "t25p", pid: 42, created_ms: 77, state: "live", status: { state: "idle" }, labels: { "skill.role": "coordinator", "herdr.space": "s1" } },
-		{ schema: hcSchema(true), refuseNoDraftWait: true, holdRefusalUntil: releaseFile },
-	);
-	const hc = createHcClient(fakeHc.binPath);
-	const plainProducer = await createProducer({
-		port: 0,
-		stateDir: join(dir, "state-plain"),
-		decider: { fetchImpl: plainFetch, rowTimeoutMs: 5000, phaseTimeoutMs: 5000 },
-		writer: false,
-		hc,
-	});
-	t.after(() => plainProducer.close());
-	await plainProducer.addReport({ address: "t25p", reportText: THREE_ROWS_REPORT, skipRoleCheck: true });
-	await choose(plainProducer, "t25p", "o1");
-	await hc.refreshNoDraftWait?.();
-	const sendCalls = () => fakeHc.readCalls().filter((c) => c.args[0] === "send").map((c) => c.args);
-	const plainPress = press(plainProducer, "send", { targetCoordinator: "t25p" });
-	await waitUntil(() => sendCalls().length === 1, "flagged send of the press");
-	releasePlainScore();
-	await waitUntil(() => rowByLabel(plainProducer.getState(), "A").row.risky, "late risk of row A during the flagged send");
-	writeFileSync(releaseFile, "");
-	assert.equal((await plainPress).handled, false);
-	const calls = sendCalls();
-	assert.equal(calls.length, 1);
-	assert.equal(calls[0][1], "t25p");
-	assert.equal(calls[0].includes("--no-draft-wait"), true);
-	assert.equal(effectiveAnswer(rowByLabel(plainProducer.getState(), "A")) !== null, true);
-	assert.equal(drawnColumns(plainProducer.getState().coordinators[0]).left.includes("A"), true);
-	assert.equal(renderedButtonSpecs(plainProducer.getState().coordinators[0]).has("btn_send"), true);
 });
 
 // Test 26: the mod draws two columns only for this shape: `body` last in `root`, with exactly the Columns `left` and `right`.
@@ -3488,7 +3482,9 @@ test("38. an accepted Send never admits a row whose riskHold clears during hc.ge
 	const lookupHeld = new Promise<void>((done) => {
 		releaseLookup = done;
 	});
-	let lookups = 0;
+	// Set directly before the press: no count of the lookups of the setup.
+	let holdLookups = false;
+	let lookupHolds = false;
 	const sends: string[] = [];
 	const fetchImpl = (async (url: string | URL | Request, init?: RequestInit) => {
 		if (new URL(String(url)).pathname === "/health") return Response.json({ ok: true });
@@ -3502,13 +3498,15 @@ test("38. an accepted Send never admits a row whose riskHold clears during hc.ge
 	const producer = await createProducer({
 		port: 0,
 		stateDir: join(dir, "state"),
-		decider: { fetchImpl, rowTimeoutMs: 5000, phaseTimeoutMs: 5000 },
+		decider: { apiKey: "", fetchImpl, rowTimeoutMs: 5000, phaseTimeoutMs: 5000 },
 		writer: false,
 		hc: {
 			async get(address) {
-				lookups += 1;
-				await lookupHeld;
-				return { address, state: "live", agentStatus: "idle", role: "coordinator" };
+				if (holdLookups) {
+					lookupHolds = true;
+					await lookupHeld;
+				}
+				return { address, instance: "same", state: "live", agentStatus: "idle", role: "coordinator" };
 			},
 			async send(_address, text) {
 				sends.push(text);
@@ -3530,8 +3528,9 @@ test("38. an accepted Send never admits a row whose riskHold clears during hc.ge
 	round = 2;
 	await producer.addReport({ address: "t38r", reportText: report, skipRoleCheck: true });
 	assert.equal(rowByLabel(producer.getState(), "B", "t38r").riskHold, true);
+	holdLookups = true;
 	const sending = press(producer, "send", { targetCoordinator: "t38r" });
-	await waitUntil(() => lookups === 1, "hc.get entered");
+	await waitUntil(() => lookupHolds, "hc.get entered");
 
 	// During hc.get, the decider marks B safe and clears riskHold; B becomes sendable in liveGroup.
 	releaseRound2B();
@@ -3591,6 +3590,7 @@ test("40. a press for an unknown Button during a waiting Send does not withdraw 
 	const gate = new Promise<void>((done) => {
 		releaseGet = done;
 	});
+	let lookups = 0;
 	const producer = await createProducer({
 		port: 0,
 		stateDir,
@@ -3599,8 +3599,11 @@ test("40. a press for an unknown Button during a waiting Send does not withdraw 
 		hc: {
 			...fakeHc.client,
 			get: async (address: string) => {
-				getEntered();
-				await gate;
+				// The first lookup belongs to the report.
+				if (lookups++ > 0) {
+					getEntered();
+					await gate;
+				}
 				return fakeHc.client.get(address);
 			},
 		},

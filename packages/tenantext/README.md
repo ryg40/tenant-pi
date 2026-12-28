@@ -20,10 +20,10 @@ A Claude Code plugin lives under `claude-code/`. <!-- edition:full-line -->
 - **doctor**: `/tenantext-doctor` checks what this machine has and writes the matching settings.
 - **resources**: `/resources` lists extensions, skills, prompts and MCP servers, with enable controls and saved profiles.
 - **herdr-watch**: `herdr_spawn` starts a task session in a new Herdr pane and sends its task. `herdr_watch_start` prompts a pane that exists. Both wait in the background and deliver the reply as a task notification. While a wait runs, Pi shows the pane and elapsed time above the editor. See [the watch row](docs/herdr-watch.md#the-watch-row).
-- **end-turn-dialog**: One reminder to ask about ready dummies actions in a coordinator session. It gives one line per question. It requests one rewrite if an Owner row has no context bullets. When each row has a condition that does not start with "Before", only that rewrite request can come. No reminder comes at a turn end that a Pi goal continues or while a Pi goal waits for a pane. Pi reads `TENANTEXT_END_TURN_DIALOG` at launch: `off` stops the reminder, and `strict` gives it for each report with rows, also for rows that wait and while a goal waits.
+- **end-turn-dialog**: One reminder to ask about ready dummies actions in a coordinator session. It gives one line per question. It requests one rewrite if an Owner row has no context bullets, or a `Do` row does not say why only the owner can do it. A malformed report comes back once with its exact cause, also after a dialog and while a goal waits, but not while a handoff at the context limit is due or runs. When each row has a condition that does not start with "Before", only that rewrite request can come. No reminder comes at a turn end that a Pi goal continues or while a Pi goal waits for a pane. Pi reads `TENANTEXT_END_TURN_DIALOG` at launch: `off` stops the reminder, and `strict` gives it for each report with rows, also for rows that wait and while a goal waits.
   Claude Code reads it too. It gives no reminder while a Claude Code goal is open, except with `strict`. <!-- edition:full-line -->
   `dummies off` stops reports and reminders for that harness at the next stop. See [the module guide](../../docs/guides/modules.md).
-- **goal**: `/goal <text>` keeps the session working until the goal is met. `/goal` shows the goal. `/goal pause`, `/goal resume` and `/goal clear` change it. A coordinator handoff gives the goal of the space to the new coordinator. See [the module guide](../../docs/guides/modules.md).
+- **goal**: `/goal <text>` keeps the session working until the goal is met. `/goal` shows the goal. `/goal pause`, `/goal resume` and `/goal clear` change it. A coordinator handoff gives the goal of the space to the new coordinator. With a context limit in a local file, it also orders a coordinator to hand off, and a row above the editor shows the context and the limit. See [the module guide](../../docs/guides/modules.md).
   In Claude Code and `agy`, a kit hook then holds the goal, and `/carried-goal` changes it. <!-- edition:full-line -->
 - **report-colors**: Pi fades the context text below Owner and Agent actions. Each bullet mark lines up with the first letter after the action label. The saved reply and the model input stay unchanged.
 - **next-prompt**: One faint next-action suggestion in the empty editor, read from the final dummies report; Tab takes it as a draft. See [docs/next-prompt.md](docs/next-prompt.md).
@@ -166,7 +166,9 @@ The package also ships these Pi prompts, outside the `tenantext` extension.
 | Command | Effect |
 | --- | --- |
 | `/council [what to review] [members]` | The Pi prompt `prompts/council.md`: loads the `council` skill of `coordinator-skills` for the request |
+| `/arena <question> [members]` | The Pi prompt `prompts/arena.md`: loads the `arena` skill of `coordinator-skills`, which lets several models answer one open question and merges the best parts |
 | `/bash-to-skills [scope]` | The Pi prompt `prompts/bash-to-skills.md`: loads the `bash-to-skills` skill of `coordinator-skills` for the request |
+| `/sharpen <prompt> [run it]` | The Pi prompt `prompts/sharpen.md`: starts the `sharpen` skill of `coordinator-skills`, which rewrites the prompt and runs it only when you ask for that, as in "run it" |
 | `/context-swarm <words>` | The Pi prompt `prompts/context-swarm.md`: loads `context-swarm` to gather facts in Herdr panes and check them in one digest |
 | `/context-swarm-review [<harness>] [<model>] [<thinking>] [<n>d] [<map number>] [no-walkr]` | The Pi prompt `prompts/context-swarm-review.md`: starts the `context-swarm-review` skill of `coordinator-skills` for the request |
 | `/catch-up [[<runner>] with <scout model> <level> context-swarm] [-<n>h \| -<n>hrs \| -<n>d \| ticket or branch] [full] [question]` | The Pi prompt `prompts/catch-up.md`: a named worker or the coordinator checks project changes and answers your question in Walkr |
@@ -229,7 +231,7 @@ Estimates use 4 characters per token, the same heuristic Pi uses. The skills row
 
 ## Codex accounts
 
-The profile launcher includes [`tenant-pi account`](docs/accounts.md) for Codex sign-in, new session defaults and Herdr Role models.
+The profile launcher includes [`tenant-pi account`](docs/accounts.md) for Codex sign-in, new session defaults and Herdr Role models. With `--sync` at the end, `login` and `use` also run on each connected herdr-core machine.
 It also signs in to Claude. `tenant-pi account login antigravity` signs in on this host and refreshes the quota rail. <!-- edition:full-line -->
 
 `codex-accounts` keeps the primary Codex login on Pi's built-in `openai-codex` provider. It registers each additional account as a separate provider.
@@ -581,12 +583,13 @@ The scripts are Python 3 with the standard library only.
 
 | Function | Script | What it does |
 | --- | --- | --- |
-| Prepare | `init.py` | Prints who you are. On the first use in a workspace, your tab becomes the `coordinator` tab at position 1. |
+| Prepare | `init.py` | Prints who you are. On the first use in a workspace, your tab becomes the `coordinator` tab at position 1. In the Herdr app, the start of a session in the first tab does this by itself. |
 | Find | `panes.py` | One compact table of the panes in a workspace |
 | Use a pane that exists | `ask.py` | Sends one prompt, waits until the agent settles, prints the full reply from the transcript |
 | Read | `last-reply.py` | The last complete reply of an agent, not cut by the terminal size |
 | Start a new agent | `spawn.py` | Inputs: `--harness`, `--role`, `--model`, `--thinking` |
 | Close | `close.py` | Closes subagent panes that the skill started. Refuses all others. |
+| Move | `move.py` | Moves a session from a Herdr 1 pane into a herdr-core terminal. Without `--go` it only prints the plan. |
 | Look up | `resources.py` | The catalog of tools and skills with the location that is present on the machine |
 
 `spawn.py --harness` takes `pi`.
@@ -597,6 +600,10 @@ In Claude Code, run `ask.py` in a `Bash` call with `run_in_background: true`. <!
 See [docs/herdr-watch.md](docs/herdr-watch.md).
 
 The helper `herdr-role-set` starts the agents of a role set: one harness, model and thinking level for each role of a Herdr space. See [docs/role-set.md](docs/role-set.md).
+
+The helper `herdr-place` proposes a machine for a new Herdr space from the free memory, the free disk and the clones of your machines. It changes nothing. `~/.config/herdr-skill/place.json` lists the machines; `place.example.json` shows the shape, and `herdr-place --help` gives the rule and each key.
+
+The program `skills/herdr/scripts/session_usage.py` writes a JSON file with the agent sessions of a Linux machine, their memory and the number of worktrees, for a page or a program that shows the room of a machine. The kit does not install its timer. See [`SESSION-USAGE.md`](skills/herdr/SESSION-USAGE.md).
 
 | Role | Focus | Usual file access | Session |
 | --- | --- | --- | --- |
@@ -612,7 +619,7 @@ Layout and names ([`LAYOUT.md`](skills/herdr/LAYOUT.md)):
 - A coordinator handoff starts the next coordinator below the active coordinator pane.
 - An agent name is `<project>-<role>-<n>`, for example `tenantext-scout-2`. The pane label starts with that name.
 
-A role is an order of preference with fallbacks, not a set of limits. Each role prompt starts with "The task has priority". The researcher and the scout are both context gatherers with the same tools; the researcher starts with the web and the scout starts with the local machine. For the web, both use the web tools of the harness. A machine file can put optional entries before them, for example a search MCP server or a desktop browser skill; `skills/herdr/SPAWN.md` explains the entries. `spawn.py` removes no tool unless `--strict` is given, except the desktop tools of the computer-use module for the read roles.
+A role is an order of preference with fallbacks, not a set of limits. Each role prompt starts with "The task has priority". The researcher and the scout are both context gatherers with the same tools; the researcher starts with the web and the scout starts with the local machine. For the web, both use the web tools of the harness. A machine file can put optional entries before them, for example a search MCP server or a desktop browser skill; `skills/herdr/SPAWN.md` explains the entries. `spawn.py` removes no tool unless `--strict` is given, except the desktop tools of the computer-use module for the read roles and the tools of `SPAWN.md`, "Smaller session starts".
 It starts each Claude Code session in the `auto` permission mode. <!-- edition:full-line -->
 
 The skill ships no model choice. Optional `~/.config/herdr-skill/models.json` supplies defaults per role and harness; `models.example.json` shows the shape.
@@ -632,7 +639,7 @@ skills/herdr/install.sh
 
 The installer makes `~/.agents/skills/herdr` a link to `skills/herdr` of the checkout and links it into `~/.pi/agent/skills/`. It links the commands `/spawn_agent`, `/handoff_coordinator` and `/free-review` to `commands/` of the skill, into `~/.pi/agent/prompts/`.
 With a `~/.claude` folder, it also links the skill into `~/.claude/skills/`, and the commands into `~/.claude/commands/` unless an installed `tenantext` plugin ships the command and `enabledPlugins` of `~/.claude/settings.json` does not turn it off. <!-- edition:full-line -->
-A real directory at `~/.agents/skills/herdr`, or a real file at the path of a command link, moves to a backup name beside it first. Another link or entry at the path of a command link stays, with one `skipped:` line. The core edition replaces a link to the same file of another copy of the kit, and so does the `herdr-role-set` link: that copy can start other harnesses. A pull of the checkout updates the installed skill at once. Pi can find the skill in more than one place; its user directory has priority, so Pi loads the linked folder. The tools and skills of the roles are a catalog in `skills/herdr/resources.json`. Each entry has an ordered list of locations; the launch uses the first one that is present and leaves out an entry that is absent. A machine file at `~/.config/herdr-skill/resources.json` adds or replaces entries for one machine; `resources.local.example.json` shows the format. No entry is required: an entry that is absent does not stop a launch.
+A real directory at `~/.agents/skills/herdr`, or a real file at the path of a command link, moves to a backup name beside it first. Another link or entry at the path of a command link stays, with one `skipped:` line. The core edition replaces a link to the same file of another copy of the kit, and so do the links `herdr-role-set` and `herdr-place`: that copy can start other harnesses. A pull of the checkout updates the installed skill at once. Pi can find the skill in more than one place; its user directory has priority, so Pi loads the linked folder. The tools and skills of the roles are a catalog in `skills/herdr/resources.json`. Each entry has an ordered list of locations; the launch uses the first one that is present and leaves out an entry that is absent. A machine file at `~/.config/herdr-skill/resources.json` adds or replaces entries for one machine; `resources.local.example.json` shows the format. No entry is required: an entry that is absent does not stop a launch.
 
 Tests need no Herdr server:
 

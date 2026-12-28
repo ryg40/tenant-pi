@@ -15,7 +15,7 @@ function scratch(t: TestContext) {
 
 function run(home: string, command: string, script = entry, settings = {}) {
 	// Only doctor can run child programs. Its Node syntax checks inherit the read-only permissions.
-	const env = { HOME: home, COMMANDR_MACHINE: "local", PATH: home, NODE_OPTIONS: "--permission --allow-fs-read=*", ...settings };
+	const env = { HOME: home, COMMANDR_MACHINE: "local", PATH: `${home}:/usr/local/bin:/usr/bin:/bin`, NODE_OPTIONS: "--permission --allow-fs-read=*", ...settings };
 	const args = command === "doctor" ? ["--allow-child-process"] : [];
 	if (command === "pass") {
 		const state = join(home, ".local/state/commandr");
@@ -46,12 +46,6 @@ test("only pass writes, and only inside the Commandr state folder", (t) => {
 		assert.equal(result.status, 0, result.stderr);
 		if (command === "status") assert.ok(JSON.parse(result.stdout).lastPass);
 	}
-	// The kit leaves the modules of these commands out.
-	for (const command of ["dryrun", "dryrun-report", "report", "headstart"]) {
-		const result = run(home, command);
-		assert.equal(result.status, 2);
-		assert.match(result.stderr, new RegExp(`not include .*\\b${command}\\b`));
-	}
 });
 
 test("a Node 22 launcher uses the selected Node 24 or refuses to run", (t) => {
@@ -76,6 +70,7 @@ test("doctor rejects a damaged core, an unrecoverable lock and invalid settings"
 	const home = scratch(t);
 	const script = join(home, "commandr.mjs");
 	cpSync(entry, script);
+	for (const part of ["orders.mjs", "tell.mjs", "record", "watch", "heavy", "copy", "export"]) cpSync(join(import.meta.dirname, "..", part), join(home, part), { recursive: true });
 	const core = join(home, "commandr-core");
 	cpSync(join(import.meta.dirname, "../commandr-core"), core, { recursive: true });
 	const check = (settings = {}) => run(home, "doctor", script, settings).status;
@@ -92,9 +87,12 @@ test("doctor rejects a damaged core, an unrecoverable lock and invalid settings"
 	assert.equal(check(), 1);
 	unlinkSync(lock);
 	const settings = join(state, "settings.json");
-	writeFileSync(settings, JSON.stringify({ machines: "not a list" }));
-	assert.equal(check(), 1);
+	for (const bad of [{ machines: "not a list" }, { watch: { size: "x" } }, { heavy: { limit: 0 } }, { copy: {} }, { tell: {} }]) {
+		writeFileSync(settings, JSON.stringify(bad));
+		assert.equal(check(), 1, JSON.stringify(bad));
+	}
 	unlinkSync(settings);
+	assert.equal(check({ PATH: home }), 1); // no python3
 	const cli = join(core, "cli.mjs");
 	writeFileSync(cli, "const =");
 	assert.equal(check(), 1);

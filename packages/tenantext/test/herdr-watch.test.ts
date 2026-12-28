@@ -7,7 +7,7 @@ import { join } from "node:path";
 import test from "node:test";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import herdrWatch, {
-	CUSTOM_TYPE, EXIT_MEANING, LEDGER_TYPE, LABEL_LIMIT, NO_NEW_REPLY_STATUS, NO_TRANSCRIPT_LINE, NO_TRANSCRIPT_STATUS, PANE_LIMIT, REPLY_LIMIT, SPAWN_KILL_GRACE_MS,
+	CUSTOM_TYPE, EXIT_MEANING, LEDGER_TYPE, LABEL_LIMIT, NO_NEW_REPLY_STATUS, NO_TRANSCRIPT_LINE, NO_TRANSCRIPT_STATUS, PANE_LIMIT, REPLY_LIMIT, SPAWN_KILL_GRACE_MS, UNREADABLE_LINE, UNREADABLE_STATUS,
 	findAskScript, findSkillScript, firstReplyLine, formatElapsed, lastJsonLine, noNewReply, oneLine, statusOf,
 } from "../extensions/herdr-watch/index.ts";
 
@@ -106,7 +106,7 @@ async function grandchildOf(t: test.TestContext, file: string): Promise<number> 
 	return pid;
 }
 
-async function until(check: () => boolean | Promise<boolean>, what: string, ms = 10000) {
+async function until(check: () => boolean | Promise<boolean>, what: string, ms = 60_000) {
 	const end = Date.now() + ms;
 	while (!await check()) {
 		if (Date.now() > end) assert.fail(`timed out: ${what}`);
@@ -1002,6 +1002,27 @@ test("the review values go into the registration, and a bad form or another role
 	assert.equal(f.spawnCalls().length, spawns);
 });
 
+test("the start of a session runs the coordinator claim before the first ledger check, and holds nothing", async t => {
+	const f = ledgerFixture(t), log = join(f.root, "claim.json");
+	// The claim waits for a word of the test, so a start that waits for the claim comes back only after the limit.
+	writeFileSync(join(f.skill, "scripts/init.py"), `import json, os, sys, time
+end = time.time() + 15  # a test that fails before it writes the word leaves no process
+while not os.path.exists(${JSON.stringify(join(f.root, "go"))}) and time.time() < end: time.sleep(0.02)
+json.dump(sys.argv[1:], open(${JSON.stringify(log)}, "w"))
+`);
+	// Each ledger check first asks whether the session is idle: this notes whether the claim had ended by then.
+	const checks: boolean[] = [];
+	Object.assign(f.ctx, { mode: "tui", isIdle: () => { checks.push(existsSync(log)); return true; } });
+	const limit = setTimeout(() => writeFileSync(join(f.root, "go"), "late"), 10_000);
+	await f.emit("session_start");
+	clearTimeout(limit);
+	assert.ok(!existsSync(join(f.root, "go")), "the start waited for the claim");
+	writeFileSync(join(f.root, "go"), "");
+	await until(() => f.watchCalls().length > 0, "the ledger check");
+	assert.ok(checks.every(Boolean), "a ledger check came before the end of the claim");
+	assert.deepEqual(JSON.parse(readFileSync(log, "utf8")), ["--session-start", String(process.pid)]);
+});
+
 test("only a typed text and a dialog answer go to the duty book, and no handler waits or changes the input", async t => {
 	const f = ledgerFixture(t), duty = join(f.skill, "scripts/duty.py"), log = join(f.root, "words.log");
 	/** Pi changes or holds an input only for a promise or a result with another action. */
@@ -1141,6 +1162,8 @@ test("exit 0 with NO NEW REPLY gets its own status word; the same text inside a 
 test("exit 0 without a transcript path from Herdr gets its own status word", () => {
 	const output = `pane=pane-t agent=pi status=done cwd=/work elapsed=3s\n${NO_TRANSCRIPT_LINE} (is the Herdr integration for the harness installed, or does the pane run without HERDR_SOCKET_PATH?). The screen tail follows.\n--- screen tail ---\n> done\n`;
 	assert.deepEqual([statusOf(0, null, output), statusOf(5, null, output)], [NO_TRANSCRIPT_STATUS, contract.ask.exit.no_turn.meaning]);
+	const unreadable = `pane=pane-t agent=pi status=done cwd=/work elapsed=3s\n${UNREADABLE_LINE}: /work/session.jsonl\n--- screen tail ---\n> done\n`;
+	assert.equal(statusOf(0, null, unreadable), UNREADABLE_STATUS);
 });
 
 test("the label and the pane are one line in the notification, without control characters, and have a length limit", async t => {

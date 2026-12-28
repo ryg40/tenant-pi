@@ -13,7 +13,13 @@ import { createAnthropicMeter } from "../extensions/anthropic-usage/accounts.ts"
 import { parseAnthropicSettings } from "../extensions/anthropic-usage/settings.ts";
 import { fileSharedStore, sharedReadingPath } from "../extensions/anthropic-usage/shared.ts";
 import type { AnthropicCredential } from "../extensions/anthropic-usage/detect.ts";
+import type { AnthropicWindow } from "../extensions/anthropic-usage/usage.ts";
 import { anthropicStatus } from "../extensions/ops-footer/adapters.ts";
+import { plainPaint } from "../extensions/ops-footer/paint.ts";
+import { quotaRows } from "../extensions/ops-footer/render.ts";
+import { accountText } from "./footer-fixtures.ts";
+import type { DashboardSnapshot, LimitsSnapshot } from "../extensions/ops-footer/types.ts";
+import { combinedLimits, quotaView } from "../extensions/ops-footer/view.ts";
 
 // Fixture values, built in parts. They are not credentials.
 const part = (name: string) => [name, "fixture", "value".repeat(4)].join("-");
@@ -231,7 +237,7 @@ test("the usage reading of one account never shows on the row of the other after
 		let now = NOW;
 		const meter = () => createAnthropicMeter({
 			settings: () => parseAnthropicSettings({}), detect: () => ({ env: f.env, home: f.home }), emit: () => {}, fetcher, clock: () => now,
-			sharedFor: slot => fileSharedStore(sharedReadingPath(f.env, f.home, slot)), claimRenew: () => true, renew: async () => {},
+			sharedFor: slot => fileSharedStore(sharedReadingPath(f.env, f.home, slot)),
 		});
 		// One entry per row in slot order: the percent left of each window.
 		const rows = (value: unknown) => anthropicStatus(value, now)?.accounts.map(a => a.windows.map(w => w.percent));
@@ -403,6 +409,162 @@ test("account links control only the requested meter; Claude use enables it only
 	assert.deepEqual(f.read(pref), { enabled: "invalid" });
 });
 
+/**
+ * Slot 1 live with a valid login; slots 2 and 3 saved with expired logins. Slot 2 has a shared reading of the given age.
+ * Lookups select one slot by its label, plus the quota view and the `/anthropic-usage` report text.
+ */
+async function expiredSlotRows(readingAgeMs: number, pollSeconds?: number, windows: AnthropicWindow[] = [{ label: "7d", remainingPercent: 55 }]) {
+	const f = fixtureHome();
+	try {
+		f.write(f.credentials, { claudeAiOauth: oauth("one") });
+		f.write(f.claudeJson, { oauthAccount: account("one") });
+		adopt("1", { env: f.env, home: f.home, now: NOW });
+		for (const n of ["2", "3"]) {
+			f.write(f.slot(n, ".credentials.json"), { claudeAiOauth: { ...oauth(n === "2" ? "two" : "three"), expiresAt: NOW - 60_000 } });
+			f.write(f.slot(n, ".claude.json"), { oauthAccount: account(n === "2" ? "two" : "three") });
+		}
+		const shared = (slot: string) => fileSharedStore(sharedReadingPath(f.env, f.home, slot));
+		shared("2").write(NOW - readingAgeMs, windows);
+		const meter = createAnthropicMeter({
+			settings: () => parseAnthropicSettings({ mode: "on", pollSeconds }), detect: () => ({ env: f.env, home: f.home }), emit: () => {}, clock: () => NOW,
+			fetcher: async () => ({ success: true as const, usage: { windows: [{ label: "7d", remainingPercent: 70 }] } }), sharedFor: shared,
+		});
+		const limits = anthropicStatus(await meter.refresh(true), NOW)!;
+		const view = quotaView(limits, NOW);
+		const rows = quotaRows(view, 120, plainPaint, () => false, NOW);
+		return {
+			slot: (label: string) => limits.accounts.find(a => a.label === label),
+			row: (label: string) => accountText(rows.map(r => r.text), label),
+			limits,
+			view,
+			report: meter.report(),
+		};
+	} finally { f.done(); }
+}
+
+test("an expired slot login shows its last reading with `login expired`, not `error`, also with mode on", async () => {
+	const { slot, row, limits, view, report } = await expiredSlotRows(3 * 3_600_000);
+	const withReading = slot("Claude2")!, empty = slot("Claude3")!;
+	assert.deepEqual([withReading.state, withReading.expired ?? false, withReading.windows.map(w => w.percent)], ["unknown", true, [55]]);
+	assert.deepEqual([empty.state, empty.expired ?? false, empty.windows], ["unknown", true, []]);
+	const row2 = row("Claude2"), row3 = row("Claude3");
+	assert.ok(row2.includes("55%") && row2.includes("login expired") && !row2.includes("error"));
+	assert.ok(row3.includes("login expired") && !row3.includes("error"));
+	assert.equal(view.stale, false);
+	const freshCodex: LimitsSnapshot = { state: "ok", summary: "ok", checkedAt: NOW, staleAfter: 600_000, route: { state: "unknown" },
+		accounts: [{ label: "Codex1", order: 1, state: "ok", windows: [{ name: "7d", percent: 80, unavailable: false }] }] };
+	const allExpiredAnthropic: LimitsSnapshot = { ...limits, checkedAt: NOW - 10 * 3_600_000, staleAfter: 600_000, accounts: limits.accounts.filter(a => a.expired) };
+	assert.equal(quotaView(combinedLimits({ limits: freshCodex, anthropic: allExpiredAnthropic } as DashboardSnapshot, NOW)!, NOW).stale, false);
+	const slot2Report = report.split(/\n(?=#+\s)/).find(s => /^#+\s+slot 2\b/i.test(s)) ?? "";
+	assert.match(slot2Report, /\blogin expired\b/i);
+	assert.doesNotMatch(slot2Report, /\berror\b/i);
+});
+
+test("an expired slot login with a fresh shared reading shows it as ok, with no `login expired` mark", async () => {
+	const { slot, row, view } = await expiredSlotRows(123 * 60_000, 3600);
+	const fresh = slot("Claude2")!;
+	assert.deepEqual([fresh.state, fresh.expired ?? false, fresh.windows.map(w => w.percent)], ["ok", false, [55]]);
+	const row2 = row("Claude2");
+	assert.ok(row2.includes("55%") && !row2.includes("login expired") && !row2.includes("error"));
+	assert.equal(view.stale, false);
+	const partial = await expiredSlotRows(6 * 60_000, 300, [
+		{ label: "5h", remainingPercent: 70, resetsAt: new Date(NOW - 60_000).toISOString() },
+		{ label: "7d", remainingPercent: 45, resetsAt: new Date(NOW + 24 * 3_600_000).toISOString() },
+	]);
+	const kept = partial.slot("Claude2")!;
+	assert.deepEqual([kept.state, kept.expired ?? false, kept.windows.map(w => [w.name, w.percent])], ["ok", false, [["7d", 45]]]);
+	assert.ok(partial.row("Claude2").includes("45%") && !partial.row("Claude2").includes("login expired") && !partial.row("Claude2").includes("error"));
+});
+
+test("after the login of a slot expires, a kept reading loses each window past its reset, and the mark shows when none is left", async t => {
+	const f = fixtureHome();
+	t.after(f.done);
+	const minute = 60_000;
+	f.write(f.credentials, { claudeAiOauth: oauth("one") });
+	f.write(f.claudeJson, { oauthAccount: account("one") });
+	adopt("1", { env: f.env, home: f.home, now: NOW });
+	f.write(f.slot("2", ".credentials.json"), { claudeAiOauth: { ...oauth("two"), expiresAt: NOW + minute } });
+	f.write(f.slot("2", ".claude.json"), { oauthAccount: account("two") });
+	let now = NOW;
+	const at = (minutes: number) => new Date(NOW + minutes * minute).toISOString();
+	const meter = createAnthropicMeter({
+		settings: () => parseAnthropicSettings({ mode: "auto", pollSeconds: 3600 }),
+		detect: () => ({ env: f.env, home: f.home }), emit: () => {}, clock: () => now,
+		fetcher: async () => ({ success: true as const, usage: { windows: [
+			{ label: "7d", remainingPercent: 70, resetsAt: at(2) }, { label: "opus", remainingPercent: 60, resetsAt: at(4) }] } }),
+		sharedFor: slot => fileSharedStore(sharedReadingPath(f.env, f.home, slot)),
+	});
+	const rows: unknown[] = [];
+	for (const minutes of [0, 1.5, 3, 5]) {
+		now = NOW + minutes * minute;
+		const slot = (await meter.refresh()).accounts!.find(a => a.slot === "2")!;
+		rows.push([slot.state, slot.expired ?? false, slot.windows.map(w => w.label)]);
+	}
+	assert.deepEqual(rows, [["ok", false, ["7d", "opus"]], ["ok", false, ["7d", "opus"]], ["ok", false, ["opus"]], ["unknown", true, []]]);
+});
+
+test("a failed poll in auto mode keeps the last good reading time for group freshness and the attempt time for polling", async () => {
+	const f = fixtureHome();
+	try {
+		f.write(f.credentials, { claudeAiOauth: oauth("one") });
+		f.write(f.claudeJson, { oauthAccount: account("one") });
+		adopt("1", { env: f.env, home: f.home, now: NOW });
+		for (const [n, name] of [["2", "two"], ["3", "three"]] as const) {
+			f.write(f.slot(n, ".credentials.json"), { claudeAiOauth: { ...oauth(name), expiresAt: NOW - 60_000 } });
+			f.write(f.slot(n, ".claude.json"), { oauthAccount: account(name) });
+		}
+		const shared = (slot: string) => fileSharedStore(sharedReadingPath(f.env, f.home, slot));
+		shared("2").write(NOW - 3 * 3_600_000, [{ label: "7d", remainingPercent: 55 }]);
+		let now = NOW, fail = false, calls = 0;
+		const meter = createAnthropicMeter({
+			settings: () => parseAnthropicSettings({ mode: "auto", pollSeconds: 600 }),
+			detect: () => ({ env: f.env, home: f.home }),
+			emit: () => {},
+			clock: () => now,
+			fetcher: async () => {
+				calls++;
+				return fail
+					? { success: false as const, error: "HTTP 500", auth: false }
+					: { success: true as const, usage: { windows: [{ label: "7d", remainingPercent: 75 }] } };
+			},
+			sharedFor: shared,
+		});
+		await meter.refresh(true);
+		now = NOW + 25 * 60_000;
+		fail = true;
+		await meter.refresh(true);
+		const limits = anthropicStatus(meter.snapshot(), now)!;
+		assert.deepEqual([limits.checkedAt, quotaView(limits, now).stale], [NOW, true]);
+		now += 6 * 60_000;
+		await meter.refresh();
+		assert.equal(calls, 2, "the failed attempt still throttles the next poll");
+	} finally { f.done(); }
+});
+
+test("early refreshes check saved file expiry and keep the poll schedule across a slot switch", async t => {
+	const f = fixtureHome();
+	t.after(f.done);
+	f.write(f.credentials, { claudeAiOauth: oauth("one") });
+	f.write(f.claudeJson, { oauthAccount: account("one") });
+	adopt("1", f);
+	f.write(f.slot("2", ".credentials.json"), { claudeAiOauth: { ...oauth("two"), expiresAt: NOW + 60_000 } });
+	f.write(f.slot("2", ".claude.json"), { oauthAccount: account("two") });
+	let now = NOW, calls = 0;
+	const meter = createAnthropicMeter({
+		settings: () => parseAnthropicSettings({ pollSeconds: 3600 }), detect: () => ({ env: f.env, home: f.home }), emit: () => {}, clock: () => now,
+		fetcher: async () => { calls++; return { success: false, error: "offline", auth: false }; },
+	});
+	await meter.refresh();
+	assert.equal(calls, 2);
+	now += 6 * 60_000; // The shared five-minute limit has passed, but neither poll is due.
+	assert.equal((await meter.refresh()).accounts![1].expired, true);
+	assert.equal(calls, 2);
+	f.write(f.slot("2", ".credentials.json"), { claudeAiOauth: oauth("two") });
+	use("2", f);
+	const active = (await meter.refresh()).accounts![1];
+	assert.deepEqual([active.active, active.expired, calls], [true, undefined, 2]);
+});
+
 test("unsafe parents, links and malformed preferences stay untouched and fail closed", t => {
 	const f = fixtureHome();
 	t.after(f.done);
@@ -427,27 +589,30 @@ test("unsafe parents, links and malformed preferences stay untouched and fail cl
 	assert.equal(readlinkSync(pref(2)), pref(1));
 });
 
-test("a disabled Claude slot gets no poll, renewal or cached row, even with every slot hidden", async t => {
+test("a disabled Claude slot gets no poll or cached row; restoring it preserves expired-login handling", async t => {
 	const f = fixtureHome();
 	t.after(f.done);
 	f.write(f.credentials, { claudeAiOauth: oauth("one") });
 	f.write(f.claudeJson, { oauthAccount: account("one") });
 	adopt("1", { env: f.env, home: f.home, now: NOW });
 	f.write(f.slot("2", ".credentials.json"), { claudeAiOauth: { ...oauth("two"), expiresAt: NOW - 1 } });
-	let polls = 0, renewals = 0;
+	const shared = (slot: string) => fileSharedStore(sharedReadingPath(f.env, f.home, slot));
+	shared("2").write(NOW - 3 * 3_600_000, [{ label: "7d", remainingPercent: 55 }]);
+	let polls = 0;
 	const meter = createAnthropicMeter({
 		settings: () => parseAnthropicSettings({}), detect: () => ({ env: f.env, home: f.home }), emit: () => {}, clock: () => NOW,
 		fetcher: async () => { polls++; return { success: true, usage: { windows: [{ label: "7d", remainingPercent: 50 }] } }; },
-		claimRenew: () => true, renew: async () => { renewals++; },
+		sharedFor: shared,
 	});
 	setMeter("claude", "2", false, f.home);
 	assert.deepEqual(anthropicStatus(await meter.refresh(), NOW)?.accounts.map(a => a.label), ["Claude1*"]);
 	for (const slot of ["1", "3"]) setMeter("claude", slot, false, f.home);
 	assert.deepEqual((await meter.refresh(true)).accounts, []);
 	assert.equal(anthropicStatus(meter.snapshot(), NOW), undefined);
-	assert.deepEqual([polls, renewals], [1, 0]);
+	assert.equal(polls, 1);
 	setMeter("claude", "2", true, f.home);
-	await meter.refresh();
-	assert.equal(renewals, 1);
+	const restored = anthropicStatus(await meter.refresh(), NOW);
+	assert.deepEqual(restored?.accounts.map(a => [a.label, a.expired, a.windows.map(w => w.percent)]), [["Claude2", true, [55]]]);
+	assert.equal(polls, 1);
 	meter.stop();
 });

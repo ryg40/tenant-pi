@@ -18,6 +18,8 @@ sys.path.insert(0, str(skills / "herdr" / "scripts"))
 from _common import EDITION_HARNESSES  # noqa: E402
 
 
+# Claude Code marks a pasted text with these two lines. hc also pastes, so a message of an agent comes inside them.
+PASTE = re.compile(r'<pasted_content id="([^"]*)">(.*?)</pasted_content id="\1">', re.S)
 ASK = "What timeframe should I cover? For example: /catch-up -12h"
 
 
@@ -58,13 +60,24 @@ def owner_text(harness, row):
     return text_parts(message.get("content")) if message.get("role") == "user" else ""
 
 
+def pasted_by_agents(text):
+    """True when the text is only pasted blocks, and each block holds only messages of agents (`<hc ...>`)."""
+    blocks = [block[2] for block in PASTE.finditer(text)]
+    if not blocks or PASTE.sub("", text).strip():
+        return False
+    from owner_words import one_message  # one message can quote an opening tag
+    from spawn import without_forwarded  # the rule of the kit for the start and the end of such a message
+    return all(one_message(block) or block.strip() and not without_forwarded(block).strip() for block in blocks)
+
+
 def typed(text):
     head = text.strip()
     # XML envelopes include <hc from=...>, task notices, skill expansions
-    # and context injections. An owner's paste is the exception.
+    # and context injections. An owner's paste is the exception, but not a
+    # paste of hc with only messages of agents.
     if head.startswith("<openviking-context>"):
         head = head.partition("</openviking-context>")[2].lstrip()
-    if not head or (head.startswith("<") and not head.startswith("<pasted_content")):
+    if not head or (head.startswith("<") and not head.startswith("<pasted_content")) or pasted_by_agents(head):
         return False
     if head.startswith(("The user typed the catch-up command.", "[Herdr app Start]", "[Herdr app Role models]",
                         "## Relevant Wiki Knowledge", "\U0001f9e0 **LLM Wiki active.", "[Request interrupted by user",

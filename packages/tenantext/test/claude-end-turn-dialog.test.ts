@@ -3,7 +3,7 @@ import { execFileSync } from "node:child_process";
 import { appendFileSync, copyFileSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
-import { coordinator, decide, detailed } from "./end-turn-dialog-fixture.ts";
+import { broken, coordinator, decide, detailed, ordinary, waitingDo } from "./end-turn-dialog-fixture.ts";
 
 const source = join(import.meta.dirname, "../claude-code");
 const command = JSON.parse(readFileSync(join(source, "hooks/hooks.json"), "utf8")).hooks.Stop[0].hooks[0].command;
@@ -101,6 +101,40 @@ test("Claude Code: a free Decide row blocks the stop, a row that waits for its c
   assert.equal(blocks(stopWith(t, decide("*After the review:* "))), false);
 });
 
+test("Claude Code: a Do row without the reason why only the owner can do it comes back one time only", t => {
+  const text = waitingDo("Your answer starts the checks.");
+  const { append, stop } = fixture(t);
+  const reply = { type: "assistant", message: { role: "assistant", content: [{ type: "text", text }] } };
+  append(reply);
+  const output = stop({ last_assistant_message: text });
+  assert.equal(blocks(output), true);
+  append({ type: "user", message: { role: "user", content: `Stop hook feedback:\n${JSON.parse(output).reason}` } }, reply);
+  assert.equal(stop({ last_assistant_message: text }), "");
+  assert.equal(blocks(stopWith(t, waitingDo("Only you: the runner is a computer in your room."))), false);
+});
+
+test("Claude Code: a Do row that an agent can do blocks the stop, an owner command does not", t => {
+  assert.equal(blocks(stopWith(t, waitingDo("Only you: the harness refused it.", "Type `/effort medium` in `demo/coordinator`."))), true);
+  assert.equal(blocks(stopWith(t, waitingDo("Only you: an order needs your typed yes.", "Run `commandr order end demo` in a terminal."))), false);
+});
+
+test("Claude Code: a malformed report comes back one time only, also after a dialog", t => {
+  const { append, stop } = fixture(t);
+  const text = (value: string) => ({ type: "assistant", message: { role: "assistant", content: [{ type: "text", text: value }] } });
+  append(...dismissal, text(broken));
+  const output = stop({ last_assistant_message: broken });
+  assert.equal(blocks(output), true);
+  append({ type: "user", message: { role: "user", content: `Stop hook feedback:\n${JSON.parse(output).reason}` } }, text(broken));
+  assert.equal(stop({ last_assistant_message: broken }), "");
+  const noRows = "Work waits.\n\n---\n\n## Owner\n\n- Publish the notes now.";
+  assert.equal(blocks(stopWith(t, noRows)), true);
+  assert.equal(blocks(stopWith(t, "**REPORT 2** Ready\n\n- [1] Done: ok\n\n**Next:** None. Done.")), true);
+  for (const state of ["✓ Done", "✗ Failed", "» Running", "! Blocked", "? Not verified"]) {
+    assert.equal(blocks(stopWith(t, `The notes are ready.\n\n## ${state}\n\n- The notes.`)), true, state);
+  }
+  assert.equal(blocks(stopWith(t, ordinary)), false);
+});
+
 test("an open Claude Code goal allows the stop, and a damaged goal entry does not", t => {
   const goal = JSON.stringify({ type: "attachment", attachment: { type: "goal_status", met: false, sentinel: true, condition: "Ship the notes." } });
   assert.equal(blocks(stopWith(t, detailed, [goal])), false);
@@ -151,4 +185,27 @@ test("a lookup that ignores SIGTERM cannot hold the rail past the deadline", t =
   writeFileSync(join(env.HOME, "hc"), "#!/bin/sh\ntrap '' TERM\nexec sleep 30\n");
   assert.equal(stop(), "");
   assert.ok(reports().includes(detailed));
+});
+
+test("no dialog reminder while the handoff at the context limit is ordered or runs; a refused handoff brings it back", t => {
+  const { env, append, reply, stop } = fixture(t);
+  const at = (tokens: number) => append({ ...reply, message: { ...reply.message, usage: { input_tokens: tokens } } });
+  const reminded = (overrides = {}) => blocks(stop({ session_id: "s1" }, { HERDR_SKILL_STATE_DIR: join(env.HOME, "herdr"), ...overrides }));
+  mkdirSync(join(env.HOME, "herdr-skill"));
+  writeFileSync(join(env.HOME, "herdr-skill/handoff.json"), JSON.stringify({ coordinator_tokens: 300_000 }));
+  at(299_999);
+  assert.equal(reminded(), true);
+  at(300_000);
+  assert.equal(reminded(), false); // the order comes at this turn end
+  mkdirSync(join(env.HOME, "herdr/handoff-limit"), { recursive: true });
+  writeFileSync(join(env.HOME, "herdr/handoff-limit/s1.json"), JSON.stringify({ tokens: 300_000 }));
+  assert.equal(reminded(), false); // the other hook wrote the count first
+  at(301_000);
+  assert.equal(reminded(), true); // the order came earlier, and no handoff started
+  mkdirSync(join(env.HOME, "herdr/handoff-attempts"));
+  const attempt = (fields: object) => writeFileSync(join(env.HOME, "herdr/handoff-attempts/a1"), JSON.stringify({ old: { pane: "fixture" }, ...fields }));
+  attempt({ phase: "candidate" });
+  assert.equal(reminded(), false);
+  attempt({ phase: "done", outcome: "failed" });
+  assert.equal(reminded(), true);
 });

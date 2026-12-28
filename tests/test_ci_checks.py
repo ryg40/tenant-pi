@@ -48,6 +48,7 @@ class Server(BaseHTTPRequestHandler):
         for part, replies in server.replies.items():
             if part in self.path:  # one reply for each read; the last one stays
                 code, body = replies.pop(0) if len(replies) > 1 else replies[0]
+        body = body() if callable(body) else body  # something happens while the reader waits
         data = body if isinstance(body, bytes) else json.dumps(body).encode()
         try:
             self.send_response(code)
@@ -253,10 +254,14 @@ class ForgejoTest(CiCase):
         self.serve(("topic", ("success",)))
         self.expect(GREEN, self.ask("watch", "--interval", "0.1"))
 
-    def test_watch_counts_a_ref_that_comes_to_the_commit_after_the_first_read(self):
+    def test_a_ref_that_comes_to_the_commit_during_the_first_read_counts(self):
         self.serve(outside=("success",))
-        self.during_the_first_read("push", "-q", str(self.far), "topic:refs/heads/main")
-        self.expect(UNREADABLE, self.ask("watch", "--interval", "0.1"))
+        for command in ("status", "watch"):
+            with self.subTest(command=command):
+                self.during_the_first_read("push", "-q", str(self.far), "topic:refs/heads/main")
+                result = self.ask(command, "--interval", "0.1")
+                self.git("push", "-q", str(self.far), ":refs/heads/main")
+                self.expect(UNREADABLE, result)
 
     def test_watch_keeps_the_branch_and_the_remote_of_the_first_read(self):
         self.serve(("topic", ("success",)))
@@ -287,11 +292,16 @@ class ForgejoTest(CiCase):
         self.expect(UNREADABLE, self.ask("status"))
         self.expect(UNREADABLE, self.ask("status", TRACKER_API="https://new.invalid:3x/api/v1"))
         self.assertEqual([], self.server.seen)
-        # No tracker address: the server of origin is read without the token.
-        self.git("remote", "set-url", "origin", f"http://127.0.0.1:{self.server.server_port}/o/r.git")
+        # No tracker address: the server of the named remote is read without the token.
+        self.git("remote", "add", "upstream", "git@new.invalid:o/r.git")
         self.server.replies["/info/refs"] = [(200, f"{self.commit}\trefs/heads/topic\n".encode())]
-        self.expect(GREEN, self.ask("status", TRACKER_API=""))
-        self.assertEqual({None}, {token for *_, token in self.server.seen})
+        for remote, other in (("origin", "upstream"), ("upstream", "origin")):
+            with self.subTest(remote=remote):
+                self.git("remote", "set-url", remote, f"http://127.0.0.1:{self.server.server_port}/o/r.git")
+                self.git("remote", "set-url", other, "git@new.invalid:o/r.git")
+                self.server.seen.clear()
+                self.expect(GREEN, self.ask("status", "--remote", remote, TRACKER_API=""))
+                self.assertEqual({None}, {token for *_, token in self.server.seen})
 
     def test_a_web_remote_and_the_tracker_have_one_scheme_and_port(self):
         self.serve(("topic", ("success",)))
@@ -308,11 +318,58 @@ class ForgejoTest(CiCase):
         self.expect(UNREADABLE, self.ask("status"))
         self.assertEqual([], self.server.seen)
 
-    def test_a_commit_that_is_not_pushed_is_refused(self):
-        self.serve(("topic", ("success",)))
+    def test_a_named_pushed_commit_is_read_without_the_local_branch(self):
+        self.serve(("topic", ("failure",)))
+        self.server.replies["/logs"] = [(200, b"first error")]
+        named = ("--branch", "topic", "--commit", self.commit)
         self.new_commit()
-        self.expect(UNREADABLE, self.ask("status"))
+        self.git("switch", "-q", "-c", "other")
+        for change in (("branch", "-f", "topic"), ("branch", "-D", "topic")):
+            with self.subTest(change=change):
+                self.git(*change)
+                self.server.seen.clear()
+                refused = self.expect(UNREADABLE, self.ask("status", "--branch", "topic"))
+                self.assertIn(self.commit, refused)
+                self.expect(UNREADABLE, self.ask("logs", "--branch", "topic", TMPDIR=str(self.bin)))
+                self.assertEqual([], self.server.seen)
+                self.expect(FAILED, self.ask("status", *named))
+                self.expect(0, self.ask("logs", *named, TMPDIR=str(self.bin)))
+
+    def test_a_named_commit_must_be_the_whole_hash_of_the_pushed_tip(self):
+        self.serve(("topic", ("success",)))
+        new = self.new_commit()
+        # A wrong commit also exits 2, so the text shows which refusal it is.
+        for name, refusal in ((self.commit[:12], "must be a full commit hash"), ("topic", "must be a full commit hash"),
+                              (new, f"topic is at {self.commit} on origin, not at {new}")):
+            for command in ("status", "logs"):
+                with self.subTest(name=name, command=command):
+                    result = self.ask(command, "--commit", name)
+                    self.expect(UNREADABLE, result)
+                    self.assertIn(refusal, result.stdout + result.stderr)
         self.assertEqual([], self.server.seen)
+        self.git("-C", str(self.far), "update-ref", "-d", "refs/heads/topic")
+        self.expect(UNREADABLE, self.ask("status", "--commit", self.commit))
+        self.assertEqual([], self.server.seen)
+
+    def test_one_call_names_one_commit(self):
+        self.serve(("topic", ("success",)))
+        self.expect(GREEN, self.ask("status", "--commit", self.commit.upper()))
+        self.server.seen.clear()
+        self.expect(UNREADABLE, self.ask("status", "--commit", OTHER, "--commit", self.commit))
+        self.assertEqual([], self.server.seen)
+
+    def test_a_branch_that_moves_during_the_last_read_is_not_green(self):
+        new = self.new_commit()
+        self.git("reset", "-q", "--soft", self.commit)
+        for command, before in (("status", 0), ("watch", 1)):  # watch needs two equal reads
+            for named in ((), ("--commit", self.commit)):
+                with self.subTest(command=command, named=named):
+                    combined = self.serve(("topic", ("success",)))
+                    self.server.replies["/status?"] = [(200, combined)] * before + [
+                        (200, lambda: self.git("push", "-q", str(self.far), f"{new}:refs/heads/topic") or combined)]
+                    result = self.ask(command, *named, "--interval", "0.1")
+                    self.git("push", "-q", "-f", str(self.far), "topic")
+                    self.assertIn(new, self.expect(UNREADABLE, result))
 
 
 class GitHubTest(CiCase):
@@ -357,8 +414,7 @@ class GitHubTest(CiCase):
         self.expect(SKIPPED, self.status(("topic", ("success", "skipped"))))
 
     def test_an_answer_without_a_page_is_not_green(self):
-        self.status(("topic", ("success",)))
-        self.expect(GREEN, self.ci("status", GH_ANSWERS=str(self.root / "answers.json")))
+        self.expect(GREEN, self.status(("topic", ("success",))))
         answers = json.loads((self.root / "answers.json").read_text())
         (self.root / "answers.json").write_text(json.dumps({**answers, "graphql": None}))
         self.expect(UNREADABLE, self.ci("status", GH_ANSWERS=str(self.root / "answers.json")))

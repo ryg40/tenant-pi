@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Wait until a result file exists and is not empty. Pi, Claude Code and agy show the wait.
 
-Usage: watch.py --pane <pane-id> --file <path> [--timeout SECONDS] [--blocked] [--task KEY --space ID]
+Usage: watch.py --pane <pane-id> --file <path> [--timeout SECONDS] [--blocked [--stopped]] [--task KEY --space ID]
        watch.py --collect [--peek] [--session ID] [--delivered KEY:OUTCOME,...] [--json]
        watch.py --ack KEY:OUTCOME,... [--session ID] [--json]
        watch.py --show <key>
@@ -20,6 +20,9 @@ every 2 seconds, and removes the record at its end. It sends nothing. Without --
            In a space with the auto-approval on (full edition only, when present), an agy permission card is no stop: the wait presses the
            key of option 1 (allow this call), checks that the card is gone, prints one line, logs the press and goes on.
            A card that stays after the second press ends the wait with exit 4 and one line that says so.
+           A Claude Code card that names the time after which it refuses itself is no stop either: the wait goes on for
+           that time plus 30 seconds, and ends with exit 4 when the pane is still blocked then. It presses no key.
+           --stopped: ask.py saw the pane stop after its send, so a first status read that fails ends the wait with exit 4.
            For a file wait, delegate.py passes --task and --space to check its --held claim before each press.
 
 The task ledger (herdr-core only): one private file per space lists each task pane that a coordinator watches.
@@ -108,12 +111,12 @@ import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from _common import (AGY_EFFORT, CONTRACT, DUTY_LIMITS, TASK_FINAL, THINKING, DutyRefused, HandoffRefused, LedgerError, agent_info,  # noqa: E402
-                     begin_watch, clip, core_get, duty_damage, duty_name, duty_steps, duty_task, duty_value, duty_words,
+                     begin_watch, card_seconds, clip, core_get, core_info, duty_damage, duty_name, duty_steps, duty_task, duty_value, duty_words,
                      duty_writer, core_harness, core_record, core_role, core_screen, core_terminals, detect_backend, herdr_app_pane,
-                     handoff_recheck, handoff_wait, is_retired, ledger_dir, ledger_path, ledger_read, ledger_update, locked_file, new_task_key,
+                     handoff_recheck, handoff_wait, is_retired, ledger_dir, ledger_path, ledger_read, ledger_update, locked_file, new_task_key, no_reply_line,
                      private_dir, process_alive, process_start, read_record, refuse_handoff, require_backend, require_handoff_ready, review_problem,
                      say_name, screen_tail, spawn_owner, task_apply_outcome, task_authority, task_dir, task_files,
-                     task_publish, task_send_state, task_session_id, task_session_problem, task_terminal, task_turn_problem,
+                     task_end_turn, task_publish, task_send_state, task_session_id, task_session_problem, task_terminal, task_turn_problem,
                      task_wait_end, this_process, turn_problem, wait_snapshot, watch_dir)
 from owner_words import missed  # noqa: E402
 
@@ -122,6 +125,7 @@ STATUS_SECONDS = 10  # --blocked: how often the status of the pane is read
 READ_SECONDS = 20  # --blocked: the longest status or screen read; a stalled CLI cannot hold the wait
 BLOCKED_EXIT = CONTRACT["ask"]["exit"]["blocked"]["code"]
 WATCH_EXIT = {name: entry["code"] for name, entry in CONTRACT["watch"]["exit"].items()}
+CARD_GRACE = CONTRACT["watch"]["self_ending_card"]["grace_seconds"]
 BLOCKED_LINE = CONTRACT["ask"]["blocked_line_prefix"]
 HERE = os.path.dirname(os.path.abspath(__file__))
 TASK_ROLES = ("researcher", "scout", "worker", "reviewer")
@@ -181,12 +185,12 @@ def usage(msg=None):
 
 
 def parse(argv):
-    opts = {"pane": None, "file": None, "timeout": "3600", "blocked": False, "task": None, "space": None}
+    opts = {"pane": None, "file": None, "timeout": "3600", "blocked": False, "stopped": False, "task": None, "space": None}
     i = 0
     while i < len(argv):
         key = argv[i][2:] if argv[i].startswith("--") else None
-        if key == "blocked":
-            opts["blocked"] = True
+        if key in ("blocked", "stopped"):
+            opts[key] = True
             i += 1
             continue
         if key not in opts or i + 1 >= len(argv):
@@ -216,43 +220,80 @@ def ready(path):
 
 
 def status_reader(pane, found=None):
-    """(status, screen, backend) for the pane on the selected backend. A pane that is gone gives the status None.
+    """(status, screen, backend) for the pane on the selected backend. status() gives the agent info of the pane
+    (core_info), or {} when the pane is gone or cannot be read.
     `found` is a result of require_backend: a watcher selects the backend one time, at its start."""
     found = found or require_backend("watch", core=True)
     if found["backend"] == "core":
         def status():
             state, terminal = core_get(pane)
-            return ((terminal.get("status") or {}).get("state") if state == "ok" and terminal.get("state") == "live"
-                    else None)
+            live = state == "ok" and terminal.get("state") == "live"
+            return dict(core_info(terminal), created_ms=terminal.get("created_ms")) if live else {}
         return status, lambda: core_screen(pane, 40), "core"
-    return (lambda: (agent_info(pane, timeout=READ_SECONDS) or {}).get("agent_status"),
+    return (lambda: agent_info(pane, timeout=READ_SECONDS) or {},
             lambda: screen_tail(pane, 40, timeout=READ_SECONDS), found["backend"])
 
 
-def wait_file(pane, path, timeout, reader=None, answer_cards=True, out=None, task=None):
+def stop_in_turn(task, info):
+    """The task pane stopped in its task turn (`info` of status_reader): the work after the stop ends the turn one count
+    later (task_wait_end). Without this, a later wait on the task would take that work for another turn."""
+    def change(data):
+        row = data["tasks"].get(task["key"]) or {}
+        if (row.get("state") == "sent" and row.get("attempt") == task["attempt"]
+                and row.get("watcher") == task["watcher"] and row.get("created_ms") == info.get("created_ms")
+                and isinstance(info.get("turn"), int) and task_end_turn(row) == info["turn"]):
+            row["wait_turn"] = info["turn"] + 1
+    with contextlib.suppress(OSError):  # the wait for the file does not need the count
+        ledger_update(task["space"], change)
+
+
+def wait_file(pane, path, timeout, reader=None, answer_cards=True, out=None, task=None, stopped=False):
     """Wait for the result file. Return the exit code: 0 ready, 4 the pane is blocked, 124 timed out.
 
     `reader` is the result of status_reader (None: no pane read). `answer_cards`: the auto-approval may answer an agy
-    permission card; a recovery watcher passes False and only reports the stop.
+    permission card; a recovery watcher passes False and only reports the stop. `task`: the ledger task of the wait.
+    `stopped`: as --stopped. A Claude Code card that ends by itself (card_seconds) keeps the wait until CARD_GRACE after
+    its time, counted from the first sight: a time that rises on that card gives no more. Each other stop ends the wait.
     """
     out = out or sys.stdout
     status, screen, backend = reader or (None, None, None)
     deadline = time.monotonic() + timeout
     checked = None
+    card = None  # (turn count of the pane, end of the wait) of the self-ending card in the pane
     while not ready(path):
         if status and (checked is None or time.monotonic() - checked >= STATUS_SECONDS):
             checked = time.monotonic()
-            if status() == "blocked" and not ready(path):
-                outcome, line = answer(pane, backend, task) if answer_cards else ("blocked", None)
-                if line:
-                    print(line, file=out, flush=True)
-                if outcome != "blocked":
-                    continue
-                print(f"{BLOCKED_LINE} the pane {pane} waits on a question or an approval, and {path} "
-                      "is not ready. Show this to the user; do not answer it yourself.", file=out)
-                print("--- screen tail ---", file=out)
-                print(clip(screen(), 3000), file=out, flush=True)
+            info = status()
+            if stopped and not info.get("agent_status") and not ready(path):
+                print(f"{BLOCKED_LINE} ask.py saw the pane {pane} stop, and its status cannot be read now. A question shown "
+                      "here is from the time of the send: look at the pane first.", file=out, flush=True)
                 return BLOCKED_EXIT
+            stopped = False
+            if info.get("agent_status") not in ("blocked", None):  # a failed read says nothing about the card
+                card = None
+            elif info.get("agent_status") and not ready(path):
+                outcome, line = answer(pane, backend, task) if answer_cards else ("blocked", None)
+                if outcome != "blocked":
+                    if line:
+                        print(line, file=out, flush=True)
+                else:
+                    first = card is None or card[0] != info.get("turn")
+                    if task and first:
+                        stop_in_turn(task, info)
+                    text = screen()
+                    seconds = card_seconds(text) if info.get("agent") == "claude" else None
+                    if seconds is not None and first:
+                        card = info.get("turn"), time.monotonic() + seconds + CARD_GRACE
+                    if seconds is None or time.monotonic() >= card[1]:
+                        now = status()  # the stop can end during the screen read; a failed read is no proof of that
+                        if not now or all(now.get(k) == info.get(k) for k in ("agent_status", "turn")):
+                            print(*filter(None, [line]), f"{BLOCKED_LINE} the pane {pane} waits on a question or an "
+                                  f"approval, and {path} is not ready. Show this to the user; do not answer it yourself.",
+                                  "--- screen tail ---", clip(text, 3000), sep="\n", file=out, flush=True)
+                            return BLOCKED_EXIT
+                        if now.get("agent_status") == "blocked" and time.monotonic() < deadline:
+                            checked = None  # another stop: read it at once
+                            continue
         left = deadline - time.monotonic()
         if left <= 0:
             print(f"TIMED OUT: {path} is still absent or empty after {timeout} seconds.", file=out, flush=True)
@@ -277,7 +318,7 @@ def main():
     task = None
     if opts["task"]:  # --held claims attempt 1 for delegate.py, the parent of this wait.
         task = {"key": opts["task"], "space": opts["space"], "attempt": 1, "watcher": parent_identity()}
-    sys.exit(wait_file(opts["pane"], opts["file"], opts["timeout"], reader, task=task))
+    sys.exit(wait_file(opts["pane"], opts["file"], opts["timeout"], reader, task=task, stopped=opts["stopped"]))
 
 
 # ---------------------------------------------------------------------------
@@ -474,7 +515,8 @@ def review_target(text, cwd):
     # No fetch of a missing object, and no repository from the environment of the caller.
     env = dict({k: v for k, v in os.environ.items() if not k.startswith("GIT_")}, GIT_NO_LAZY_FETCH="1")
     parts = re.split(r"(\.{2,3})", text)
-    if any(re.match(r"(?:[A-Z]+_)*HEAD|@", part) for part in parts):  # also ORIG_HEAD and CHERRY_PICK_HEAD
+    # Also ORIG_HEAD, CHERRY_PICK_HEAD and @, alone or with a revision suffix. HEAD+fix and @fix are names of a ref.
+    if any(re.match(r"(?:(?:[A-Z]+_)*HEAD|@)(?:\Z|[~^:]|@\{)|@\{", part) for part in parts):
         return text
     for i in range(0, len(parts), 2):
         try:
@@ -943,10 +985,10 @@ def watch_task(argv):
             if task["result"] and (code in (0, 124) or (code == BLOCKED_EXIT and outcome["send"] == "blocked")):
                 print("--- result file ---", file=out, flush=True)
                 code = wait_file(task["pane"], task["result"], max(0, int(task["deadline"] - time.time())),
-                                 status_reader(task["pane"], found), task=task, out=out)
+                                 status_reader(task["pane"], found), task=task, out=out, stopped=code == BLOCKED_EXIT)
         elif task["result"]:
             code = wait_file(task["pane"], task["result"], timeout, status_reader(task["pane"], found),
-                             answer_cards=False, out=out)
+                             answer_cards=False, task=task, out=out)
         else:
             code = ask("--wait-only", "--timeout", str(timeout))
         problem = read_problem(key, space, task["result"]) if code == 0 and not problem else None
@@ -995,6 +1037,11 @@ def verdict(path):
     except OSError:
         pass
     return None
+
+
+def no_reply(task, proof):
+    """The marker of an ask.py output that holds the screen and no reply, else None. A result file is always a reply."""
+    return None if task.get("result") else no_reply_line(proof["text"])
 
 
 def reply_body(proof, mode, notified):
@@ -1486,17 +1533,19 @@ def collect(argv):
                 add("blocked", key, task, f"{line}: {check[1]}. Decision: {check[2]}.", check[0] == "blocked")
                 continue
             state, proof = task.get("state"), proof_path(task)
+            missing = no_reply(task, proofs[key]) if key in proofs else None
+            unread = f"no reply, read the screen ({missing})" if missing else None
             if key in changed:
                 add("done", key, task, f"{line}: the task changed during this collect; collect again.")
             elif key in too_large:
-                add("blocked", key, task, f"{line}: a reply is ready, but it does not fit on a page. Decision: read "
-                    f"the file {bounded(proof, PATH_CHARS)}; it stays ready.")
+                add("blocked", key, task, f"{line}: {unread or 'a reply is ready'}, but it does not fit on a page. "
+                    f"Decision: read the file {bounded(proof, PATH_CHARS)}; it stays ready.")
             elif key in on_page:
                 before = ((views.get(key) or {}).get("delivery") or {}).get("count")
-                add("done", key, task, f"{line}: the reply is on this page" + (", shown before and not acknowledged"
-                                                                                if before else "") + f", proof {proof}.")
+                add("done", key, task, f"{line}: {unread or 'the reply is on this page'}"
+                    + (", shown before and not acknowledged" if before else "") + f", proof {proof}.")
             elif state == "ready":
-                add("done", key, task, f"{line}: a reply is ready, proof {proof}; the next page has it.")
+                add("done", key, task, f"{line}: {unread or 'a reply is ready'}, proof {proof}; the next page has it.")
             elif state == "collected":
                 newer = any(t.get("pane") == task.get("pane") and t.get("created_ms") == task.get("created_ms")
                             and t.get("state") not in TASK_FINAL and (t.get("registered_at") or 0)
@@ -1561,6 +1610,7 @@ def collect(argv):
                     "shown_before": bool((views[key].get("delivery") or {}).get("count"))}
             replies.append(item)
             bodies += ["", f"--- reply of {key} {item['pane']} ({item['name']}) {item['role']}, exit {item['exit']}"
+                       + (f", no reply: {missing}" if (missing := no_reply(task, proof)) else "")
                        + (", shown before" if item["shown_before"] else "") + " ---",
                        reply_body(proof, mode, how[key] == "notification"), *next_steps(steps.get(key, ()), mode)]
         remaining = len([k for k in ready_keys if k not in on_page and k not in changed and k not in too_large])
@@ -1775,8 +1825,9 @@ def show(argv):
         proof = read_proof(task, SHOW_CHARS)
     except OSError as exc:
         fail(f"the proof file of task {key} cannot be read: {exc}")
+    missing = no_reply(task, proof)
     print(f"--- reply of {key} {shown(task)} {task.get('role')}, exit {(task.get('outcome') or {}).get('exit')}, "
-          f"collected ---")
+          + (f"no reply: {missing}, " if missing else "") + "collected ---")
     if proof["verdict"] is not None:
         print(f"verdict: {proof['verdict'] or '(no verdict line)'}")
     print(proof["text"][:SHOW_CHARS].rstrip())

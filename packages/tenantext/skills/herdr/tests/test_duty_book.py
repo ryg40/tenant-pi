@@ -90,6 +90,7 @@ class DutyBook(unittest.TestCase):
         self.task_pane("tW", "worker")
         block = '<hc from="t9 x">do this</hc>'
         for text, me in ((block, "tA"), (f'<pasted_content id="a1">\n{block}\n</pasted_content id="a1">', "tA"),
+                         ('<hc from="t9 x">the tags <hc> and <hc from="t8 y"> stay open</hc>', "tA"),
                          ("<task-notification>\n<status>done</status>\n</task-notification>", "tA"), ("typed", "tW")):
             with self.subTest(text=text, me=me):
                 self.assertEqual(self.word(text, me=me), [])

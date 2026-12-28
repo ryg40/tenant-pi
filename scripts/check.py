@@ -24,6 +24,7 @@ if sys.version_info < (3, 11):
 import argparse
 import ast
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from datetime import datetime, timezone
 import itertools
 import json
@@ -33,12 +34,18 @@ from pathlib import Path
 import platform
 import re
 import shutil
+import signal
 import subprocess
 import tempfile
+import threading
 import time
 
 CHECK_SET_VERSION = 3
 MAX_SHARD_TIMEOUT = 86_400
+# Seconds between SIGTERM and SIGKILL. Who stops this check waits at least 5 seconds before SIGKILL (scripts/mac_check.py).
+# A check inside a suite of another check, which sets TENANT_PI_TIER, must be done before the SIGKILL of that one.
+STOP_GRACE = 0.5 if "TENANT_PI_TIER" in os.environ else 2
+INTERRUPTS = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
 ROOT = Path(__file__).resolve().parents[1]
 # The publish rules run when a snapshot is cut (scripts/publish_portable.py), not here.
 CHECKS = (
@@ -52,14 +59,90 @@ PACKAGE_PY = (
     ("packages/tenantext", ("-m", "unittest", "discover", "-s", "skills/herdr/tests")),
     ("packages/tenantext", ("-m", "unittest", "discover", "-s", "skills/coordinator-skills/skill-doctor/tests")),
     ("packages/agent-mail", ("-m", "unittest", "discover", "-s", "tests")),
+    ("packages/commandr", ("-m", "unittest", "discover", "-s", "heavy/tests")),
+    ("packages/commandr", ("-m", "unittest", "discover", "-s", "watch/tests")),
+    ("packages/commandr", ("-m", "unittest", "discover", "-s", "copy/tests")),
 )
 NPM_SUITES = (("test", ("npm", "test")), ("typecheck", ("npm", "run", "typecheck")))
 FIELD = re.compile(r"[A-Za-z_][A-Za-z0-9_-]*:(?:[ \t]|$)")
 
 
-def run(command, root, env=None, timeout=None):
-    return subprocess.run(command, cwd=root, env=env, text=True, timeout=timeout,
-                          stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+def interrupt(signum, frame):
+    for number in INTERRUPTS:
+        signal.signal(number, signal.SIG_IGN)  # A second signal must not cut the cleanup short.
+    raise SystemExit(128 + signum)
+
+
+@contextmanager
+def interrupts_to(handler):
+    """Give the signals that still have their default action to this handler, in the main thread. A program that calls
+    this file as a module, such as a unit test, then ends its groups too. Afterwards the signal gets its default action:
+    a SystemExit alone would let unittest go on with the next test."""
+    if threading.current_thread() is not threading.main_thread():
+        yield
+        return
+    came = []
+
+    def note(signum, frame):
+        came.append(signum)
+        handler(signum, frame)
+
+    before = {number: signal.getsignal(number) for number in INTERRUPTS}
+    try:
+        for number, action in before.items():
+            if action in (signal.SIG_DFL, signal.default_int_handler):
+                signal.signal(number, note)
+        yield
+    finally:
+        for number, action in before.items():
+            if action is not None:  # None: a handler that Python did not set.
+                signal.signal(number, action)
+        if came:
+            os.kill(os.getpid(), came[0])
+
+
+def end_group(process, grace):
+    """End each process of the group that this child leads. SIGTERM comes first, so that a check inside a test can
+    end the groups that it started itself."""
+    for number, seconds in ((signal.SIGTERM, grace), (signal.SIGKILL, 5)):
+        deadline = time.monotonic() + seconds
+        try:
+            os.killpg(process.pid, number)
+            while time.monotonic() < deadline:
+                process.poll()  # An exited child counts as a member until someone takes its exit code.
+                os.killpg(process.pid, 0)
+                time.sleep(0.02)
+        except (ProcessLookupError, PermissionError):  # macOS gives the second one for a group that has only exited.
+            break
+    process.wait()
+
+
+def run(command, root, env=None, timeout=None, stop=None):
+    """Run a command. One with a time limit leads a session of its own: at the limit, at an interrupt and when the
+    event `stop` is set, its whole group ends."""
+    if timeout is None:
+        return subprocess.run(command, cwd=root, env=env, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    if stop and stop.is_set():
+        raise InterruptedError("the check was interrupted")
+    stop = stop or threading.Event()
+    deadline = time.monotonic() + timeout
+    # The handler only sets the event: an exception could cut end_group short.
+    with interrupts_to(lambda *_: stop.set()), \
+            subprocess.Popen(command, cwd=root, env=env, text=True, start_new_session=True,
+                             stdout=subprocess.PIPE, stderr=subprocess.PIPE) as process:
+        try:
+            while True:
+                try:
+                    out, err = process.communicate(timeout=max(0, min(0.05, deadline - time.monotonic())))
+                    return subprocess.CompletedProcess(command, process.returncode, out, err)
+                except subprocess.TimeoutExpired:
+                    if stop.is_set():
+                        raise InterruptedError("the check was interrupted") from None
+                    if time.monotonic() >= deadline:
+                        raise subprocess.TimeoutExpired(command, timeout) from None
+        except BaseException:
+            end_group(process, STOP_GRACE)
+            raise
 
 
 def cgroup_jobs(root=Path("/sys/fs/cgroup"), membership=Path("/proc/self/cgroup")):
@@ -131,18 +214,45 @@ def stamp_path(root, tree):
     return (root / directory).resolve() / "check-stamps" / tree
 
 
+def remote_stamp_path(root, tree):
+    """The stamp of scripts/remote_check.py. It lies apart from the local stamps and never replaces one."""
+    return stamp_path(root, tree).parent / "remote" / f"{tree}.json"
+
+
+def remote_stamp_matches(root, tree):
+    """The record must be whole and must name this commit and this tree."""
+    try:
+        stamp = json.loads(remote_stamp_path(root, tree).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    return (isinstance(stamp, dict) and stamp.get("remote") is True and stamp.get("tree") == tree
+            and stamp.get("commit") == git(root, "rev-parse", "HEAD") and full_pass(stamp.get("check")))
+
+
 def client():
     result = {"root": hasattr(os, "geteuid") and os.geteuid() == 0,
               "docker": shutil.which("docker") is not None}
     node = shutil.which("node")
     if node:
         try:
-            version = subprocess.run((node, "--version"), capture_output=True,
-                                     text=True, timeout=5, check=True)
+            version = run((node, "--version"), None, timeout=5)
+            version.check_returncode()
             result["node"] = version.stdout.strip()
         except (OSError, subprocess.SubprocessError):
             pass
     return result
+
+
+def full_pass(stamp):
+    """Whether this is the whole record of a passed run of everything."""
+    return (isinstance(stamp, dict)
+            and stamp.get("checkSetVersion") == CHECK_SET_VERSION
+            and type(stamp.get("tests")) is int and stamp["tests"] > 0
+            and type(stamp.get("skipped")) is int
+            and 0 <= stamp["skipped"] <= stamp["tests"]
+            and isinstance(stamp.get("resultLines"), list)
+            and stamp["resultLines"][-1:] == ["check: passed"]
+            and isinstance(stamp.get("when"), str))
 
 
 def stamp_matches(root):
@@ -153,16 +263,8 @@ def stamp_matches(root):
         stamp = json.loads(stamp_path(root, tree).read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return False
-    return (isinstance(stamp, dict)
-            and stamp.get("checkSetVersion") == CHECK_SET_VERSION
-            and stamp.get("python") == platform.python_version()
-            and stamp.get("client") == client()
-            and type(stamp.get("tests")) is int and stamp["tests"] > 0
-            and type(stamp.get("skipped")) is int
-            and 0 <= stamp["skipped"] <= stamp["tests"]
-            and isinstance(stamp.get("resultLines"), list)
-            and stamp["resultLines"][-1:] == ["check: passed"]
-            and isinstance(stamp.get("when"), str))
+    return (full_pass(stamp) and stamp.get("python") == platform.python_version()
+            and stamp.get("client") == client())
 
 
 def changed_files(root):
@@ -259,6 +361,13 @@ def package_suites(root, folder):
     return ([] if missing else npm) + python, missing
 
 
+def npm_in_turn(root, folder):
+    """Whether the npm suites of a package cannot run at the same time. `svelte-kit sync` at the start of a suite
+    removes and writes types in the one output folder of the package: two at once can stop with ENOTEMPTY."""
+    data = json.loads((root / folder / "package.json").read_text(encoding="utf-8"))
+    return any("svelte-kit" in data.get("scripts", {}).get(script, "") for script, _ in NPM_SUITES)
+
+
 def tracked(root, pattern):
     result = run(("git", "ls-files", "-z", "--", pattern), root)
     if result.returncode:
@@ -308,6 +417,7 @@ def unit_summary(result):
             result.returncode == 0 and outcomes[-1].startswith("OK"))
 
 
+@interrupts_to(interrupt)
 def checks(root, tier, jobs, shard_timeout=900, everything=False):
     # macOS links /tmp and /var into /private. The kit refuses a linked parent, so the tests get the resolved form.
     env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1", TENANT_PI_TIER=tier,
@@ -333,11 +443,14 @@ def checks(root, tier, jobs, shard_timeout=900, everything=False):
     # The parts after the unit tests, in the order of the result lines: (label, work). The work is a
     # command and its folder, a function that returns the failed files, or a fixed result.
     parts = []
+    behind = set()  # The labels of the parts that run in the job of the part before them.
     for folder in packages:
         found, missing = package_suites(root, folder)
         if missing:
             parts.append((f"{folder} npm", f"FAILED ({missing}; do the setup step in docs/packages.md)"))
         parts += [(f"{folder} {label}", (command, root / folder)) for label, command in found]
+        if npm_in_turn(root, folder):
+            behind.update([f"{folder} {label}" for label, command in found if command[0] == "npm"][1:])
     if in_git:
         parts += [("json", json_failures), ("frontmatter", frontmatter_failures)]
     scanner = os.environ.get("BETTERLEAKS_BIN") or "betterleaks"
@@ -352,10 +465,12 @@ def checks(root, tier, jobs, shard_timeout=900, everything=False):
         parts.append(("edition", ((sys.executable, "-B", "scripts/edition_check.py",
                                    "--root", str(root), "--fail", "--allow-listed"), root)))
 
+    stop = threading.Event()
+
     def shard(module):
         try:
             return run((sys.executable, "-m", "unittest", f"tests.{module}", "-q"),
-                       root, env, timeout=shard_timeout)
+                       root, env, timeout=shard_timeout, stop=stop)
         except subprocess.TimeoutExpired:
             return None
 
@@ -367,7 +482,7 @@ def checks(root, tier, jobs, shard_timeout=900, everything=False):
             failed = work(root)
             return "FAILED" if failed else "passed", "".join(name + "\n" for name in failed)
         try:
-            result = run(*work, env, timeout=shard_timeout)
+            result = run(*work, env, timeout=shard_timeout, stop=stop)
         except subprocess.TimeoutExpired:
             return "FAILED", f"timed out after {shard_timeout:g}s\n"
         detail = result.stdout + result.stderr
@@ -376,6 +491,12 @@ def checks(root, tier, jobs, shard_timeout=900, everything=False):
             return f"FAILED ({reason})", ""
         return "passed" if result.returncode == 0 else "FAILED", detail
 
+    queue = []  # The jobs: each one is a list of parts that run one after the other.
+    for label, work in parts:
+        if label in behind:
+            queue[-1].append(work)
+        else:
+            queue.append([work])
     workers = itertools.count()
 
     def share_cpus():
@@ -391,23 +512,28 @@ def checks(root, tier, jobs, shard_timeout=900, everything=False):
     # Only a run of everything needs a test module; a selection can hold none.
     passed = bool(modules) or changed is not None
     with ThreadPoolExecutor(max_workers=jobs, initializer=share_cpus) as pool:
-        # The parts start first: a package suite is the longest one.
-        pending = [pool.submit(part, work) for _, work in parts]
-        for module, result in zip(modules, pool.map(shard, modules)):
-            if result is None:
-                passed = False
-                print(f"unittest tests.{module}: FAILED (timed out after {shard_timeout:g}s)",
-                      file=sys.stderr)
-                continue
-            count, skip, success = unit_summary(result)
-            tests += count
-            skipped_tests += skip
-            passed = passed and success
-            if not success:
-                print(f"unittest tests.{module}: FAILED", file=sys.stderr)
-                print(result.stdout + result.stderr, file=sys.stderr, end="")
-        elapsed = time.monotonic() - started
-        outcomes = [future.result() for future in pending]
+        try:
+            # The parts start first: a package suite is the longest one.
+            pending = [pool.submit(lambda works: [part(work) for work in works], works) for works in queue]
+            for module, result in zip(modules, pool.map(shard, modules)):
+                if result is None:
+                    passed = False
+                    print(f"unittest tests.{module}: FAILED (timed out after {shard_timeout:g}s)",
+                          file=sys.stderr)
+                    continue
+                count, skip, success = unit_summary(result)
+                tests += count
+                skipped_tests += skip
+                passed = passed and success
+                if not success:
+                    print(f"unittest tests.{module}: FAILED", file=sys.stderr)
+                    print(result.stdout + result.stderr, file=sys.stderr, end="")
+            elapsed = time.monotonic() - started
+            outcomes = [outcome for future in pending for outcome in future.result()]
+        except BaseException:  # Also Ctrl+C. Each worker ends its own group; the pool waits for the workers.
+            stop.set()
+            pool.shutdown(wait=False, cancel_futures=True)
+            raise
     if modules or changed is None:
         lines = [selected, f"Ran {tests} tests in {elapsed:.3f}s",
                  (f"OK (skipped={skipped_tests})" if skipped_tests else "OK") if passed else "FAILED"]
@@ -476,6 +602,9 @@ def main(argv=None, root=ROOT):
                 return 1
             matches = stamp_matches(root)
             print(f"stamp: {'matches' if matches else 'missing or stale'}")
+            tree = clean_tree(root)
+            if tree and remote_stamp_matches(root, tree):
+                print("remote stamp: this commit passed on another machine (not a local stamp, not for a release)")
             return 0 if matches else 1
         return checks(root, args.tier, args.jobs, args.shard_timeout, args.all)
     except (OSError, subprocess.SubprocessError) as error:
@@ -485,4 +614,7 @@ def main(argv=None, root=ROOT):
 
 
 if __name__ == "__main__":
+    for sig in INTERRUPTS:
+        if signal.getsignal(sig) != signal.SIG_IGN:  # nohup
+            signal.signal(sig, interrupt)
     sys.exit(main())

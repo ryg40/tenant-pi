@@ -28,7 +28,7 @@ The index shows 15 rows or 12 gallery cards per page. Search and sorting cover t
 
 ## Upload a file
 
-1. Write the page to a file with one of the four extensions. Run the upload from the directory of the repository that the page is about, or give `--repo NAME`.
+1. Write the page to a file with one of the four extensions, its text in plain language (ISO 24495-1:2023). Store a file from the user unchanged. Run the upload from the directory of the repository that the page is about, or give `--repo NAME`.
 2. Run `artifactr upload FILE --title "<short title>"`. Exit 0 means the page is stored. With no `--title`, the title comes from the content: HTML `<title>`, else the first `<h1>`; Markdown front matter `title:`, else the first heading; else the file name. Add `--thumb IMAGE` when the first screen does not show the relevant visual (see [Pick the picture](#pick-the-picture)).
 3. Give the `view:` link and the `expires:` value to the user, in your reply only.
 

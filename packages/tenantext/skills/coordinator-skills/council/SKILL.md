@@ -1,9 +1,11 @@
 ---
 name: council
-description: 'Get three independent reviews of one change, plan or release from three model providers in Herdr reviewer panes, check each result against the code, and give the findings to the user, or in a fix council fix them and review again until the council approves. Use when the user types /council, says "council", "council review" or "launch the council", or names council members for a review.'
+description: 'Get three independent reviews of one change, plan or release from three model providers in Herdr reviewer panes, check each result against the code, and give the findings to the user, or in a fix council fix them and review again until the council approves. Use when the user types /council, says "council", "council review" or "launch the council", or names council members for a review. A council that shall come up with a plan, ideas or a decision is arena.'
 ---
 
 # Council
+
+When the members shall write a plan, ideas or a decision of their own, not review finished work, load the arena skill: the Skill tool in Claude Code, a read of its SKILL.md in Pi. Stop here.
 
 A **council** is three reviewer panes in Herdr. Each pane runs a strong model of a different provider, and each reviews the same fixed state of the work alone. You are the coordinator: you prepare the work, start the council, check each result against the code, decide the fixes, and keep the scope small.
 
@@ -73,7 +75,7 @@ Tell the user the name, harness, model and thinking level of each pane. Then con
 
 ## 5. Act on each result when it arrives
 
-1. Read the result file of the member. Check each finding against the code at once: read the cited lines and run the probe. Before you reject a finding, read the code that controls its trigger, not only the cited lines. Reject a factual claim only when a cited line or a probe shows that it is wrong. Reject a scope or rule claim by citing the task point or the rule line. When you can neither confirm nor disprove a finding, mark it unproven: the notes and the task of the next round keep it as an open question, and it does not block the approval alone. Mark each finding confirmed, narrowed, rejected (with the reason), unproven, not taken or out of scope. Narrowed means a real defect with a corrected severity or scope; it counts as confirmed at that severity for the fix task, the gate round and the approval. Not taken means a real defect that this change does not fix, with the reason; the notes or a follow-up ticket keep it, and it does not block the approval. Ask the user before you mark a High or Medium finding not taken.
+1. Wait until the turn of the pane has ended, then read the result file. Check each finding against the code: read the cited lines and run the probe. Before you reject one, read the code that controls its trigger, not only the cited lines. Reject a factual claim only when a cited line or a probe disproves it. Reject a scope or rule claim with the task point or the rule line. When you can neither confirm nor disprove one, mark it unproven: the notes and the task of the next round keep it as an open question, and it does not block the approval alone. Mark each finding confirmed, narrowed, rejected (with the reason), unproven, not taken or out of scope. Narrowed means a real defect with a corrected severity or scope; it counts as confirmed at that severity for the fix task, the gate round and the approval. Not taken means a real defect that this change does not fix, with the reason; the notes or a follow-up ticket keep it, and it does not block the approval. Ask the user before you mark a High or Medium finding not taken.
 2. Record the verdict, the score and your decision for each finding in the notes of the work. A member that gives no score gets `no score`. Never invent a score.
 3. Close the pane with the command of its `close:` line.
    In Claude Code or `agy`, close it with `close.py`. <!-- edition:full-line -->

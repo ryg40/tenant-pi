@@ -16,7 +16,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from _common import (CONTRACT, DISK_NOTE, PI_AGENTS, agent_info, assistant_texts, clip, core_get,  # noqa: E402
-                     core_info, core_screen, herdr_app_pane, pi_disk_session, require_backend, require_herdr_env, say_name,
+                     core_info, core_screen_shown, herdr_app_pane, pi_disk_session, require_backend, require_herdr_env, say_name,
                      saved_pi_session, screen_tail, session_file)
 
 
@@ -46,7 +46,7 @@ def core_last(found, target):
     path = session_file(info)
     disk = info.get("agent") in PI_AGENTS and not path
     path = path or (saved_pi_session(info) if disk else None)
-    return info, path, bool(disk and path), lambda lines: core_screen(info["pane_id"], lines)
+    return info, path, bool(disk and path), lambda lines: core_screen_shown(info["pane_id"], lines)
 
 
 def main():
@@ -86,7 +86,7 @@ def main():
         print("--- last reply ---")
         print(clip(texts[-1], max_chars, head=max_chars // 4))
     else:
-        print("source=screen (no transcript text found)")
+        print("source=screen (" + ("the transcript cannot be read" if texts is None else "no transcript text found") + ")")
         print("--- screen tail ---")
         print(clip(screen(80), max_chars))
 

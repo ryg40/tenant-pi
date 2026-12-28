@@ -5,6 +5,7 @@ import { GitAdapter } from "./git.ts";
 import { MemoryTracker, vikingCounters } from "./memory.ts";
 import { SERVR_CACHE_MS } from "./servr.ts";
 import { OKKNOW_CACHE_MS } from "./okknow.ts";
+import { EXTRACTION_CACHE_MS } from "./extraction.ts";
 import { ANTIGRAVITY_POLL_MS } from "./antigravity.ts";
 import { OPENROUTER_POLL_MS, registryOpenRouterKey } from "./openrouter.ts";
 /** The next Antigravity ask comes this long after the claim of the last run ended, so the shared claim does not skip it. */
@@ -14,7 +15,7 @@ import { defaultLayout, hasRowsAbove, isLayoutName, layoutNames, layouts, type L
 import { detailedReport, FooterRenderer } from "./render.ts";
 import { defaults, ensureSettings, loadSettings, saveSettings, settingsPath, type Settings } from "./settings.ts";
 import { ANTHROPIC_REFRESH, ANTHROPIC_STATUS, CODEX_REFRESH, CODEX_STATUS, COPILOT_REFRESH, COPILOT_STATUS, GOOGLE_REFRESH, GOOGLE_STATUS, INTEGRATION_STATUS, OWNERSHIP, OWNERSHIP_QUERY,
-  type AgentState, type ServrServer, type ContextService, type DashboardSnapshot, type IntegrationSnapshot, type IntegrationSource, type OkknowState } from "./types.ts";
+  type AgentState, type ExtractionAlarm, type ServrServer, type ContextService, type DashboardSnapshot, type IntegrationSnapshot, type IntegrationSource, type OkknowState } from "./types.ts";
 
 export interface RuntimeDependencies {
   context: (pi: ExtensionAPI) => ContextService;
@@ -67,6 +68,8 @@ export function installOpsFooter(pi: ExtensionAPI, dependencies: RuntimeDependen
   let okknow: OkknowState | undefined, okknowAt = 0, okknowFlight = false;
   // The servr state: one background status run at a time, cached for SERVR_CACHE_MS.
   let servr: ServrServer | undefined, servrAt = 0, servrFlight = false;
+  // The sign of the extraction check: a small local file, read again after EXTRACTION_CACHE_MS.
+  let extraction: ExtractionAlarm | undefined, extractionAt = 0;
   // The Antigravity reading: one background run at a time, at most one in ANTIGRAVITY_POLL_MS. The shared file serves the other sessions.
   let antigravityNext = 0, antigravityFlight = false;
   // The OpenRouter reading: one background request pair at a time, at most one in OPENROUTER_POLL_MS for every session.
@@ -102,6 +105,10 @@ export function installOpsFooter(pi: ExtensionAPI, dependencies: RuntimeDependen
     data.languageStatus = languageStatus(values.get("tenantext"));
     data.memory = memory.snapshot(values, pi.getActiveTools(), okknow);
     if (servr && settings.showServr) data.memory.servr = servr;
+    if (health?.extraction && data.memory.ov) {
+      if (Date.now() - extractionAt >= EXTRACTION_CACHE_MS) { extractionAt = Date.now(); extraction = health.extraction(); }
+      if (extraction) data.memory.ov.extraction = extraction;
+    }
     data.conflict = pi.getCommands().some(command => command.source === "extension" &&
       /(?:^|[:/@])pi-powerline-footer(?:$|[/@])/.test(command.sourceInfo.source)) || values.has("powerline");
     const next = publicStatuses(values);

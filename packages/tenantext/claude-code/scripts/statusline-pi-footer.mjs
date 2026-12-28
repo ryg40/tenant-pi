@@ -81,6 +81,7 @@ import { meterEnabled } from "./quota-meters.mjs";
 import { homedir, hostname } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { DEFAULT_POLL_SECONDS } from "./claude-accounts.mjs";
 
 const SELF = realpathSync(fileURLToPath(import.meta.url));
 const HOME = homedir();
@@ -311,8 +312,15 @@ function claudeLimits(input, now, scoped, slot) {
     accounts: [{ label: slot ? `Claude${slot}*` : "Claude", order: slot ? 900 + Number(slot) : 900, state: "ok", windows }],
   };
 }
-/** The row of a slot that is not live: its own shared reading. A reading older than a day, or a window that has reset, shows nothing. */
-function slotLimits(source, now, pollMs, active = false) {
+/** The saved login of a slot that is not live, for the `login expired` mark. */
+const savedOauth = source => typeof source?.configDir === "string" ? readJson(join(source.configDir, ".credentials.json"))?.claudeAiOauth : undefined;
+/**
+ * The row of a slot that is not live: its own shared reading. A reading older than a day, or a window that has reset, shows
+ * nothing. The mark `login expired` follows `loginExpiredMark` of the account store, the rule of the Pi footer too: the
+ * saved login is expired and no reading is fresh. The row then shows the last reading with the mark, or the mark alone,
+ * never `error`. A fresh reading shows as `ok` with no mark.
+ */
+function slotLimits(source, now, pollMs, store, active = false) {
   const slot = source?.slot, own = ownReading(source);
   const at = num(own?.at), limits = Array.isArray(own?.limits) ? own.limits : [];
   if (own?.loginError) {
@@ -321,7 +329,13 @@ function slotLimits(source, now, pollMs, active = false) {
     return { state: "error", checkedAt: own.attemptAt, account: { label, order: 900 + Number(slot ?? 0), state: "error", windows: [] } };
   }
   if (due(now, at ?? -Infinity, pollMs, limits, own)) spawnRefresh(slot);
-  if (at === undefined || now - at > 24 * 3_600_000) return undefined;
+  const oauth = active || source?.keychain ? undefined : savedOauth(source);
+  const markOf = readingAt => source?.keychain
+    ? !active && own?.expired === true && !store.freshReading(readingAt, now, pollMs)
+    : typeof store?.loginExpiredMark === "function" && store.loginExpiredMark(oauth, readingAt, now, pollMs);
+  const label = `Claude${slot}${active ? "*" : ""}`, order = 900 + Number(slot);
+  const alone = () => markOf(undefined) ? { state: "unknown", checkedAt: now, account: { label, order, state: "unknown", windows: [], expired: true } } : undefined;
+  if (at === undefined || now - at > 24 * 3_600_000) return alone();
   const windows = limits.map(l => {
     // A `session` (5h) limit gives no window: the footer shows no 5h window.
     const name = l?.kind === "weekly_all" ? "7d" : l?.kind === "weekly_scoped" && typeof l.scope?.model?.display_name === "string"
@@ -330,14 +344,16 @@ function slotLimits(source, now, pollMs, active = false) {
     if (!name || num(l.percent) === undefined || resetsAt <= now) return undefined;
     return { name, percent: Math.max(0, Math.min(100, 100 - l.percent)), unavailable: false, ...(Number.isFinite(resetsAt) ? { resetsAt } : {}) };
   }).filter(Boolean);
-  if (!windows.length) return undefined;
+  if (!windows.length) return alone();
   // An old reading keeps its own time, so the quota group shows it as stale.
-  return { state: now - at > 2 * pollMs + USAGE_ATTEMPT_MS ? "unknown" : "ok", checkedAt: at, account: { label: `Claude${slot}${active ? "*" : ""}`, order: 900 + Number(slot), state: now - at > 2 * pollMs + USAGE_ATTEMPT_MS ? "unknown" : "ok", windows } };
+  const expired = markOf(at);
+  const state = expired || now - at > 2 * pollMs + USAGE_ATTEMPT_MS ? "unknown" : "ok";
+  return { state, checkedAt: at, account: { label, order, state, windows, ...(expired ? { expired: true } : {}) } };
 }
 const USAGE_URL = "https://api.anthropic.com/api/oauth/usage";
 const USAGE_ATTEMPT_MS = 5 * 60_000;
 const clamp = (value, low, high, fallback) => num(value) === undefined ? fallback : Math.max(low, Math.min(high, Math.floor(value)));
-const usageInterval = () => clamp(readJson(join(PI_AGENT, "anthropic-usage", "settings.json"))?.pollSeconds, 60, 3600, 3600) * 1000;
+const usageInterval = () => clamp(readJson(join(PI_AGENT, "anthropic-usage", "settings.json"))?.pollSeconds, 60, 3600, DEFAULT_POLL_SECONDS) * 1000;
 const usagePath = slot => join(CACHE, slot ? `usage-${slot}.json` : "usage.json");
 /** The reading of this script for a slot (or for the one login). A reading of another account than the slot's own reads as none, except its claim time. */
 function ownReading(source) {
@@ -393,7 +409,8 @@ async function refreshUsage(slot) {
     // Claim the attempt first: parallel sessions then send one request, not one each.
     const minimum = previous.loginError ? Math.max(USAGE_ATTEMPT_MS, usageInterval()) : USAGE_ATTEMPT_MS;
     if (Date.now() - (num(previous.attemptAt) ?? 0) < minimum) return;
-    writeJson(usagePath(slot), { ...previous, attemptAt: Date.now(), loginError: false });
+    const claim = { ...previous, attemptAt: Date.now(), loginError: false };
+    writeJson(usagePath(slot), claim);
     const { detectAnthropicCredentials } = await load("extensions/anthropic-usage/detect.ts");
     const env = source && !source.active ? { ...process.env, CLAUDE_CONFIG_DIR: source.configDir } : process.env;
     let credential, inactive = false;
@@ -403,9 +420,9 @@ async function refreshUsage(slot) {
       writeJson(usagePath(slot), { attemptAt: Date.now(), loginError: true, account: source?.accountKey });
       return;
     }
-    // Only the official client renews. Read the result on the next poll, not a second time now.
-    if (inactive && source?.renewable && accounts.store.claimRenew(CACHE, slot, Date.now()))
-      await accounts.store.renewSlot(source.configDir);
+    // Cache the expiry result, never the login. A render must not prompt for Keychain access.
+    if (source?.keychain && !source.active && inactive !== (previous.expired === true))
+      writeJson(usagePath(slot), { ...claim, account: source.accountKey, expired: inactive });
     if (!credential) return;
     const response = await fetch(USAGE_URL, {
       method: "GET", headers: { Accept: "application/json", "anthropic-beta": "oauth-2025-04-20", Authorization: `Bearer ${credential.token}` },
@@ -460,6 +477,12 @@ function openVikingMemory(sessionId, now) {
   if (latest) { memory.last = latest.last; memory.failed = latest.failed; }
   return memory;
 }
+/** The sign of the hourly check of failed and waiting OpenViking extractions, when there is one. */
+async function extractionSign(now) {
+  const { extractionAlarm } = await load("extensions/ops-footer/extraction.ts");
+  const extraction = extractionAlarm(now);
+  return extraction ? { extraction } : {};
+}
 function pluginEnabled(name) {
   const enabled = readJson(join(CLAUDE_DIR, "settings.json"))?.enabledPlugins ?? {};
   return Object.entries(enabled).some(([id, on]) => on && id.startsWith(`${name}@`));
@@ -485,13 +508,14 @@ async function anthropicRows(input, now, pollMs) {
   const showLive = accounts.live && meterEnabled("claude", accounts.live.slot);
   const current = showLive && !ownReading(accounts.live)?.loginError && duration !== undefined && now - duration >= accounts.switchedAt;
   const fromSession = current ? claudeLimits(input, now, scopedWindows(now, pollMs, accounts.live, accounts.switchedAt), accounts.live.slot) : undefined;
-  const fromReading = !showLive || current ? undefined : slotLimits(accounts.live, now, pollMs, true);
+  const fromReading = !showLive || current ? undefined : slotLimits(accounts.live, now, pollMs, accounts.store, true);
   const live = fromSession ?? (fromReading ? { accounts: [fromReading.account], checkedAt: fromReading.checkedAt } : undefined);
-  const others = accounts.sources.filter(s => !s.active && meterEnabled("claude", s.slot)).map(s => slotLimits(s, now, pollMs)).filter(Boolean);
+  const others = accounts.sources.filter(s => !s.active && meterEnabled("claude", s.slot)).map(s => slotLimits(s, now, pollMs, accounts.store)).filter(Boolean);
   if (!live && !others.length) return undefined;
   const rows = [...(live ? live.accounts : []), ...others.map(o => o.account)].sort((a, b) => a.order - b.order);
-  // Keep the oldest reading's time, but allow the same two polls and retry interval as slotLimits.
-  const checkedAt = Math.min(live?.checkedAt ?? Infinity, ...others.map(o => o.checkedAt));
+  // Expired rows carry their own mark and do not make the group stale; keep the oldest non-expired reading's time.
+  const tracked = [live?.checkedAt, ...others.filter(o => !o.account.expired).map(o => o.checkedAt)].filter(t => t !== undefined);
+  const checkedAt = tracked.length ? Math.min(...tracked) : 0;
   const state = rows.some(a => a.state === "error") ? "error" : rows.some(a => a.state === "ok") ? "ok" : "unknown";
   return { state, summary: state, checkedAt, staleAfter: 2 * pollMs + USAGE_ATTEMPT_MS, source: "claude-code", route: { state: "unknown" }, accounts: rows };
 }
@@ -803,7 +827,7 @@ async function main(raw) {
       cost: num(input.cost?.total_cost_usd) ?? 0, tools: scan.tools, pending: false,
     },
     git, limits, copilot, google, antigravity, openrouter, anthropic: claudeOff ? undefined : await anthropicRows(input, now, usagePollMs), integrations, extensionStatuses: 0, conflict: false,
-    ...(integrations.some(s => s.source === "OV") || pluginEnabled("openviking-memory") ? { memory: { ov: openVikingMemory(input.session_id, now) } } : {}),
+    ...(integrations.some(s => s.source === "OV") || pluginEnabled("openviking-memory") ? { memory: { ov: { ...openVikingMemory(input.session_id, now), ...(await extractionSign(now)) } } } : {}),
   };
 
   // An alert that does not change paints muted after ten minutes, as in Pi. The first time of each alert key is kept per session.

@@ -9,7 +9,7 @@
 // ledger), and reports the block on stderr; the block is still printed.
 // Every path prints valid JSON ({} for no injection) and exits 0.
 import {
-	CLIENT_ID, FETCH_DEADLINE_MS, dryReport, emit, hashText, injection, isDryRun, loadPlugin,
+	CLIENT_ID, FETCH_DEADLINE_MS, dryReport, emit, hashText, injection, isDryRun, loadHookConfig, loadPlugin,
 	ovSessionId, parseInput, readState, readStdin, withDeadline, withStateLock, workspaceCwd, writeState,
 } from "./openviking-lib.mjs";
 
@@ -39,7 +39,7 @@ async function promptRecall(input) {
 
 	const plugin = await loadPlugin();
 	const cwd = workspaceCwd(input);
-	const cfg = plugin.loadAgentHookConfig(CLIENT_ID, cwd);
+	const cfg = loadHookConfig(plugin, cwd);
 	const { log } = plugin.createAgentLogger(CLIENT_ID, "prompt-recall", cfg);
 	if (cfg.enabled === false || cfg.autoRecall === false) return log("skip", { reason: "disabled" });
 	if (plugin.isBypassed(cfg, { sessionId: conversationId, cwd })) return log("skip", { reason: "bypass" });

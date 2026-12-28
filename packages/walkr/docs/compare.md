@@ -203,6 +203,8 @@ When the page cannot read `frame.contentDocument` or when the loaded document UR
 
 Limits of the frame change: the option has the origin of the page, and it runs no script. When Pickr is off, a link in an option can move its frame to another address of the same server. Do not open an option as its own page: a link there moves the whole tab.
 
+A console error `Blocked script execution` for an option frame can come from a browser extension that adds a script to each frame, for example Plasma Integration. The sandbox of the frame blocks that script; the answers, the height fit and Pickr still work, so Walkr needs no fix. To check, open the page in a browser profile without extensions.
+
 ## The decision panel
 
 The decision panel is one [A2UI](https://a2ui.org/) v1.0 surface. A2UI (Agent-to-User Interface, Apache-2.0) describes a user interface as JSON data, and the page draws it with its own components.
@@ -299,7 +301,7 @@ A pick does not authorize a deployment, a sent mail or a posted ticket comment.
 
 ## Agent commands
 
-Sheprd is a separate tool that receives Walkr page URLs; the kit neither installs nor requires it.
+The kit no longer tests Sheprd, a separate tool that receives Walkr page URLs. The [Sheprd link](#sheprd-link-optional) is off by default.
 
 ```sh
 walkr-compare create /absolute/request.json
@@ -366,11 +368,11 @@ Two options with the same content are refused. The source is `text` or `markdown
 
 ## Sheprd link (optional)
 
-The link asks Sheprd to show the Compare page. It is off by default.
+The kit no longer tests Sheprd. The link is still in the code for an old setup: it asks Sheprd to show the Compare page. It is off by default: leave `WALKR_SHEPRD_CONNECT` unset, and open the page URL in a browser.
 Not verified: Sheprd shows the page in its Walkr section beside the agent's pane.
 Without it, each command prints and does what this guide describes, and no `sheprd` process starts.
 
-To turn it on, put `export WALKR_SHEPRD_CONNECT=1` in the shell or the profile that starts the agent.
+To turn it on for an old setup, put `export WALKR_SHEPRD_CONNECT=1` in the shell or the profile that starts the agent.
 The link works only when all three conditions hold:
 
 1. `WALKR_SHEPRD_CONNECT` is exactly `1`.

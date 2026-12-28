@@ -1,0 +1,10 @@
+[Unit]
+Description=Each minute: the file with the agent sessions of this machine
+
+[Timer]
+OnBootSec=30s
+OnUnitActiveSec=1min
+AccuracySec=1s
+
+[Install]
+WantedBy=timers.target

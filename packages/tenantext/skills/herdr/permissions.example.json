@@ -1,0 +1,5 @@
+{
+  "merge": true,
+  "push_to": ["ssh://git.example.org/team/"],
+  "install_on": ["workstation"]
+}

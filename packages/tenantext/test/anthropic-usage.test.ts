@@ -232,8 +232,8 @@ test("a refused Claude Code login falls through to the Pi login; polls respect t
 	assert.equal(requests(), 2, "a settled turn refreshes at most once a minute");
 	now += 2_000; await status.refresh(false, 60_000);
 	assert.equal(requests(), 4);
-	now += 200_000; await status.refresh();
-	assert.equal(requests(), 4, "the poll interval is 300 seconds");
+	now += 301_000; await status.refresh();
+	assert.equal(requests(), 4, "the poll interval is 3600 seconds");
 	assert.match(status.report(), /Tried Claude Code login \(\.credentials\.json claudeAiOauth\): HTTP 401\./);
 });
 
@@ -307,9 +307,9 @@ test("a low Claude window raises a quota alert with the short label", () => {
 });
 
 test("settings clamp the poll interval and the environment sets the mode", () => {
-	assert.deepEqual(settings, { mode: "auto", sources: CLAUDE ? ["claude-code", "pi"] : ["pi"], pollSeconds: 300 });
+	assert.deepEqual(settings, { mode: "auto", sources: CLAUDE ? ["claude-code", "pi"] : ["pi"], pollSeconds: 3600 });
 	assert.equal(parseAnthropicSettings({ pollSeconds: 1 }).pollSeconds, 60);
-	assert.deepEqual(parseAnthropicSettings({ sources: ["pi", "other"], mode: "loud" }), { mode: "auto", sources: ["pi"], pollSeconds: 300 });
+	assert.deepEqual(parseAnthropicSettings({ sources: ["pi", "other"], mode: "loud" }), { mode: "auto", sources: ["pi"], pollSeconds: 3600 });
 	assert.equal(loadAnthropicSettings("/nonexistent/anthropic-usage/settings.json", { TENANTEXT_ANTHROPIC_USAGE: "off" }).mode, "off");
 });
 

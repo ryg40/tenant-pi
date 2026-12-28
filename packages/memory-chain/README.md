@@ -22,6 +22,9 @@ See [memory-search](../../docs/guides/modules.md#memory-search).
 | `src/gate.mjs` | The gate question of the shadow run: one yes-or-no question to the decider for one prompt. See [the gate trial](#the-gate-trial). |
 | `scripts/gate-report.mjs`, `src/gate-report.mjs` | The report command of the gate trial. |
 | `scripts/replay.mjs`, `src/replay.mjs` | The replay command. |
+| `scripts/usage-report.mjs`, `src/usage-report.mjs`, `src/usage-scan.mjs` | The usage ledger and its readers. See [the usage ledger](#the-usage-ledger). |
+| `scripts/extraction-alarm.mjs`, `src/extraction-alarm.mjs`, `systemd/` | The hourly check of failed and waiting OpenViking extractions, with its user units. See [the extraction alarm](#the-extraction-alarm). |
+| `src/decider-key.mjs`, `src/decider-key.d.mts` | The shared decider key reader: explicit option, private key file, then environment fallback. Used by the ranker, the gate and `packages/tenantext/owner-popup/decider.ts`. |
 | `src/decider-rank.mjs` | The decider ranker: `rankWithDecider` and the chain ranker `createDeciderRanker`; also `askNoul`, one yes-or-no question for the gate. No import of a harness or of `packages/tenantext`. |
 | `runtime.mjs`, `index.ts` | The Pi extension: a `before_agent_start` handler and the tool `memory_find`. |
 | `src/find.mjs` | The search of `memory_find`: the store calls, the parsers, the merge, the ranking step and the fitted result. No import of Pi. |
@@ -131,7 +134,7 @@ The gate trial measures whether the decider can tell from the prompt alone that 
 - When: for each prompt that gets a record line (see [Eligible prompts](#eligible-prompts)). A task session (`OPENVIKING_RECALL_COMPRESS=off`) gets no gate call and no line. The replay asks no gate.
 - Question: `askGate` of `src/gate.mjs` sends one `noul` question (a yes-or-no question; the answer is the probability of yes) through `askNoul` of `src/decider-rank.mjs`: "Must an agent search the owner's memory of earlier work, decisions, preferences, hosts, projects and tools before it answers this prompt? Say no when general knowledge, a calculation, new code or the files of the working folder answer it."
 - Input: the bare user prompt after the bypass filters, with no task wrapper text and without the OpenViking privacy placeholders, then cut to its last 2,000 characters. The placeholders go first, so a cut never leaves a part of one. In a measurement a wrapper text around the prompt made the answers worse, and a prompt of about 20,000 characters gave HTTP 500.
-- Address, key and transport: those of [the decider ranker](#the-decider-ranker): loopback only, default `http://127.0.0.1:9301`, key from `DECISION_API_KEY`.
+- Address, key and transport: those of [the decider ranker](#the-decider-ranker): loopback only, default `http://127.0.0.1:9301`, same key sources and order.
 - Limit: 150 ms for each health attempt, one retry after a timeout, then 400 ms for the question: 700 ms at most. The gate runs beside the stores of the chain and ends inside their 2-second budget, so the record line still comes about 2 seconds after the prompt at most. The prompt does not wait for the gate.
 - Fallback: no key, an address that is not on loopback, a decider that is down, slow or busy, an HTTP error, a bad answer and a prompt with no text after the placeholders are removed give no probability. The line holds the reason instead: `no key`, `not loopback`, `decider down`, `decider slow`, `busy`, `decider http <status>`, `bad answer`, `no query` or `decider error`.
 - One decider call at a time in each process: the gate and `rankWithDecider` share the flag `busy`. In Pi the gate runs in the Pi process: a `memory_find` ranking that starts while the gate runs (at most 700 ms after the prompt) takes the fallback `busy`, and a gate that starts during a ranking does too.
@@ -201,11 +204,27 @@ The on-demand search reads more than the automatic run. The command reads all me
 `rankWithDecider(query, candidates, options)` in `src/decider-rank.mjs` returns `{ ranked, fallback, reason }`.
 
 - Input: `candidates` is `{ id, text }[]`. It takes the first 20 with a unique id and cuts each text to 200 characters. `options.maxCandidates` sets another count from 1 to 32 (`candidateLimit`); the on-demand searches send up to 32 candidates, so all their hits reach the decider. The automatic run keeps 20. The text is the whole candidate, so the cap is 200 characters in total, title included. It removes the OpenViking privacy placeholders (`{{ov_privacy:...}}` and the path form `{{ov_privacy_..._}}`) from each text and from the query. It resolves no placeholder.
-- Request: one `POST /v1/systemone` with one `choice` question over all candidates plus a `none` option, model `pplx-decider-flash-v1.3-Q4_K_M`, key from `DECISION_API_KEY`. The criteria keys are `c1` to `cN`: no candidate id leaves the process. The default address is `http://127.0.0.1:9301`; `options.baseUrl` overrides it only when it passes the loopback check `assertLoopbackUrl` of `src/decider-rank.mjs`.
+- Request: one `POST /v1/systemone` with one `choice` question over all candidates plus a `none` option, model `pplx-decider-flash-v1.3-Q4_K_M`. The criteria keys are `c1` to `cN`: no candidate id leaves the process. The default address is `http://127.0.0.1:9301`; `options.baseUrl` overrides it only when it passes the loopback check `assertLoopbackUrl` of `src/decider-rank.mjs`.
 - Transport: both requests use `node:http` with no agent, to a numeric loopback address (`localhost` maps to `127.0.0.1`). No proxy setting of the process applies. A redirect is not followed: an answer other than 200 is a failure. `checkDeciderHealth` checks its own base URL and returns false for one that is not on loopback.
 - Limits: `GET /health` with 150 ms for each attempt and one retry after a timeout (up to 300 ms), then 600 ms for the question. An option can only make a limit shorter; `deciderLimits(options)` gives the two limits and the `reserveMs` of a ranker. One call at a time in each process: a second call while one runs takes the fallback at once (`reason` `busy`). The gate question of the shadow run (`askNoul`) shares the flag.
 - Keep rule: a candidate stays when its probability is 0.10 or more, or when it is in the top 2; at most 4 stay. `ranked` holds `{ id, p, rank }` in rank order. A ranked answer also holds `order`, every sent id from the highest probability down; both on-demand searches take their pointers in that order.
-- Fallback: decider down, slow, not on loopback, no key, an HTTP error or a bad answer give `fallback: true`, a short `reason`, and the first 3 candidates in the given order with `p: null`. It never throws for these cases. It prints and logs nothing.
+- Fallback: decider down, slow, not on loopback, no key, an HTTP error or a bad answer give `fallback: true`, a short `reason`, and the first 3 candidates in the given order with `p: null`. It never throws for these cases.
+
+For each question, the ranker and the gate check these key sources in order:
+
+1. `options.apiKey`, if set. An explicit empty string means no key.
+2. The private key file shared with the owner popup. This file takes priority over a stale session environment.
+3. `DECISION_API_KEY` in `options.env` (by default, the process environment). Without a key, the client sends no request.
+
+The optional file is `~/.config/owner-popup/decider.key`. An absolute `XDG_CONFIG_HOME` replaces `~/.config`.
+The current user must own the `owner-popup` folder and the file. Neither can be a symbolic link.
+The folder must not allow group or other writes. The file must be a regular file with no group or other access (for example, mode `0600`).
+Use one nonempty line of printable ASCII, at most 4,096 bytes including any final LF or CRLF.
+The reader trims surrounding whitespace. A missing file causes no warning.
+For an invalid or unreadable file, the reader writes one short reason to standard error without the key, once while the rejected file, folder and reason stay unchanged. It then tries the environment.
+On Linux, the reader opens the file through `/proc/self/fd/<fd>/decider.key`; without accessible `/proc/self/fd`, that open gets `ENOENT` and falls back silently to the environment even with a valid file.
+On macOS, the reader keeps the folder descriptor open and compares the named folder against it before reading; that check is not atomic against a swap-and-restore before the recheck, though the file descriptor still enforces owner, type and mode checks.
+Rotate the file atomically (write a mode `0600` temporary file in `owner-popup` and rename it over `decider.key`) to avoid a partial read. The next request uses the replacement without a restart.
 
 ### The tool `memory_find` (Pi)
 
@@ -271,7 +290,7 @@ The agent folder is, in this order: `--pi-agent-dir`, `PI_CODING_AGENT_DIR`, the
 - Block: at most 4 excerpts of 300 characters (store, id, title, text), then at most 6 pointers (store, id, title; the next hits in the decider order, or in the merged order on a fallback), the `Not available` line and the fallback line; at most 1,600 characters. The two notice lines take their room first and always stay. A title is cut to 120 characters; an id is never cut: a hit with an id over 300 characters prints `(id too long)` in its place. When the block is longer, the excerpts get shorter first (to 80 characters), then pointers go, then excerpts. `--json` prints the same fitted fields as one object with `excerpts`, `pointers`, `unavailable`, `fallback`, `reason` and `stats` (times, hit counts and sizes for each store; no text); an id that is too long is `null` there. The JSON envelope and `stats` are extra to the 1,600 characters.
 - Exit 0 also when every store or the decider is down. Exit 2 only for a wrong call: no query, an unknown option, `--pi-agent-dir` with no folder or followed by a word that starts with `--` (the form `--pi-agent-dir=<path>` takes any path). The error text is fixed text, the usage line and one example call; it never repeats an argument.
 - "Read-only" means the search data: the command changes no memory text, no usage counter and no file of a store, and adds no file beside `sessions.db`.
-- It reads `DECISION_API_KEY` and the OpenViking settings (`loadOvConfig`) from the environment and the config, and prints no key.
+- It uses the key sources of [the decider ranker](#the-decider-ranker) and the OpenViking settings (`loadOvConfig`) from the environment and the config, and prints no key.
   The OpenViking settings are those of the Claude Code harness. The core edition of the kit reads those of the Pi harness. <!-- edition:full-line -->
 
 <!-- edition:full -->
@@ -297,7 +316,7 @@ Full edition only.
 
 The always-on rule `agy-rules/memory-search.md` (five lines) holds the core text of [the Pi guidelines](#the-tool-memory_find-pi) with the skill in place of the tool. Without the rule and the skill, a lower-tier model (Gemini 4 Neon at its low setting) used the OpenViking tools, `okknow` and file reads one by one. Measured with no hint in the prompt (17 recall questions, one session each): with the skill and the rule it ran the command in 17 of 17 sessions; 15 answers were right with the earlier text, and 16 with the core text (that run loaded the new rule from a scratch workspace beside the earlier rule and skill of `~/.gemini/config`); before, 8 of the 15 sessions that gave an answer were right, and 2 sessions ended at a permission prompt for an MCP tool with no answer. With the rule, 5 questions that the files of a small project in the working folder answer (a function, the test command, the port, an environment variable, the start command) started no memory search, with the earlier and with the core text; the model read the files and answered 5 of 5. On the 5 harder questions of the Pi measure, the command ran for 2 of them with the core text and for 1 with the earlier text.
 
-`install.sh --with agy,memory-search` installs both: `scripts/kit_agy.py` gets the skill folder with `--skill <clone>/packages/memory-chain/agy-skills/memory-search` and then
+`install.sh --with agy,memory-search,<your other modules and AWS rows>` installs both: `scripts/kit_agy.py` gets the skill folder with `--skill <clone>/packages/memory-chain/agy-skills/memory-search` and then
 
 - links the skill to `~/.gemini/config/skills/memory-search`;
 - links the rule to `~/.gemini/config/rules/memory-search.md`, only when the skill place is the kit's link;
@@ -310,7 +329,7 @@ A folder `.agents/skills/memory-search` and a file `.agents/rules/memory-search.
 
 ### What leaves the computer
 
-The request to the decider holds the query, the candidates (each at most 200 characters in total, title included, without privacy placeholders; a short hit can fit whole) and the bearer key `DECISION_API_KEY`. It has no candidate id field and no whole file, but a title, an excerpt or the query can still name an id or a source address.
+The request to the decider holds the query, the candidates (each at most 200 characters in total, title included, without privacy placeholders; a short hit can fit whole) and the bearer key from [the decider ranker](#the-decider-ranker). It has no candidate id field and no whole file, but a title, an excerpt or the query can still name an id or a source address.
 
 The gate request of the shadow run holds the prompt (its last 2,000 characters, without privacy placeholders), the question text and the same bearer key. It goes to the same loopback address. Without a key it sends nothing.
 
@@ -320,6 +339,93 @@ The client connects only to a loopback address. That address can be a forward on
 
 - The checks of the personal wiki do not guard against a file or a folder that is replaced after its check, in the command and in the Pi tool. That race is outside the threat model: the same user owns the vault.
 - A writer that starts during an `immutable=1` read of `sessions.db` can give that read wrong rows or an error. The search adds no file then too.
+- On Linux, `src/decider-key.mjs` requires accessible `/proc/self/fd` to open `decider.key` relative to the checked `owner-popup` folder; without procfs, `ENOENT` falls back silently to `DECISION_API_KEY`.
+- On macOS, `src/decider-key.mjs` rechecks `owner-popup` against the open folder descriptor before reading `decider.key`. That check is not atomic against a swap that reverses before the recheck, though the opened file descriptor still checks owner, type and mode.
+
+## The usage ledger
+
+The ledger shows what each memory system and each harness uses. It prints one row for each system and UTC day. It reads only.
+
+```sh
+node packages/memory-chain/scripts/usage-report.mjs [--from YYYY-MM-DD] [--to YYYY-MM-DD] [--store <folder>]
+  [--litellm-container <name>] [--hindsight-url <url>] [--out <file>]
+```
+
+Without dates, the command reports today. `--out` writes the rows as JSON lines to a file with mode 0600. The output holds numbers only: no prompt, no memory text, no session id.
+
+| System | Source | Option |
+| --- | --- | --- |
+| `claude-code` | `~/.claude/projects`, with the subagents | none | <!-- edition:full-line -->
+| `pi` | `~/.pi/agent/sessions` and the sessions of each profile; the recall ledger of the OpenViking extension | none |
+| `agy` | `transcript_full.jsonl` of each conversation | none | <!-- edition:full-line -->
+| `openviking` | `.meta.json` of each session: the extraction tokens of the server; `Calls` counts sessions | `--store`: the folder that holds the accounts |
+| `litellm`, `litellm-embeddings` | The table `LiteLLM_DailyUserSpend`, rows with a successful call only, in a read-only database session | `--litellm-container`: the database container for `docker exec` |
+| `hindsight` | `/llm-requests/stats` of each bank | `--hindsight-url`, and the key in `HINDSIGHT_API_KEY` |
+
+- Each row has five separate numbers: uncached input, cache write, cache read, visible output and reasoning. Do not add them into one number: their prices differ.
+- `Calls` of `openviking` counts sessions with extraction tokens, not model calls (`†` in the table), because the store has one sum for each session. Do not compute a cost for each call from it.
+- `unknown` means that the source does not report the number, or that it was not read. It never means 0. A `*` marks a number that only some calls of the row report; `partial` in the file has the count of these calls.
+- A session folder that is absent or not readable gives `unknown`. A line below the table counts files and folders that were not read; the numbers of that system can then be too low. `-` in the recall columns of `pi` means that its recall ledger was not found.
+- Hindsight and LiteLLM write 0 for a detail that the model provider does not report. A 0 for cached or reasoning tokens therefore shows as `unknown`, with the sum in the columns without a split.
+- `Input, no split` and `Output, no split` hold tokens that a source reports without the split. No token stands in two columns.
+- One message id counts one time, also when a resumed session copies it.
+- The rows of two systems can hold the same call. For example, a Pi call through the LiteLLM gateway stands in `pi` and in `litellm`. Do not add the systems.
+- `Recalls` counts the recall blocks at a prompt. `On notices` counts the blocks for a message that a harness sent: a text that starts with `<task-notification>` or `<herdr-task-notification>`. `Resources` counts the recalled entries with the type `resources`.
+
+Limits: OpenViking keeps one sum for each session, so the whole session counts on the day of its last commit, and the row of a past day can change when a session goes on. A row of the LiteLLM table can hold failed calls beside successful ones; `rowsWithFailedCalls` counts these rows. Hindsight deletes its call records after some days and reports 30 days at most; an older day is `unknown`.
+
+## The extraction alarm
+
+OpenViking writes a marker into each finished archive of a session: `.done`, or `.failed.json` when the archive ended as failed, for example after a failed memory extraction or a cancelled task. The check counts the markers of the last 24 hours. It sets the alarm in four cases:
+
+- More than 2% failed, and at least 2 archives.
+- The last 5 archives in a row failed.
+- An archive has no marker 2 hours after its messages were written or its retry started. Then the archive waits: see below. An archive whose folder did not change for 30 days does not count: as a rule, it stays from an old crash.
+- OpenViking pauses its extraction: its file `session_extraction_pause.json` beside the store folder names an account. A short pause can show until the next hourly check.
+
+In the state file, `alarm` is the verdict on all four cases. `failing` covers the first two, `waiting` is the number of archives of the third, and `paused` is the number of paused accounts.
+
+A waiting archive has no memories yet, and it holds back the later archives of its session. These later archives count as waiting too. The known causes are:
+
+- A pause lasts long. The archive continues after the pause; do not cancel it.
+- The model fails for this archive, but it answers other calls. The error decides how long the archive waits:
+  - 429, 5xx or a connection error: OpenViking tries for at least 24 hours, then it marks the archive as failed. The wait has no end when fewer than 10 other archives call the model in 24 hours, or when more than 20% of the others have a failed call each day. With few archives, many restarts have the same effect.
+  - A timeout, an unknown provider error, 403 or 404: OpenViking marks the archive as failed after 5 counted failures. A failure counts only when the model answered another call after the failure before it.
+  - No quota left or a refused sign-in (401): these start a pause at once, see above. They never mark an archive as failed.
+  - An error that a retry cannot solve, for example an input that is too large: the archive fails at once and does not wait.
+
+  To end the wait, cancel the `session_commit` task of the archive: `POST /api/v1/tasks/<task_id>/cancel`. The archive then counts as failed, and its messages stay on disk.
+- An earlier archive of the same session waits. Find the cause of the oldest waiting archive of the session. If a cancel is necessary, cancel only that archive: a cancel of a later one does not end the wait, and the later one becomes failed.
+- The queue is long, for example after a pause or after many retries. OpenViking works on a limited number of archives at a time. Do not cancel them.
+- The worker of OpenViking stands still.
+
+An OpenViking image without the pause never changes the pause file. After a change to such an image, delete `session_extraction_pause.json`; if not, the sign `extraction paused` stays.
+
+The check writes one state file, `${XDG_STATE_HOME:-~/.local/state}/tenant-pi/memory-chain/extraction-alarm.json` (mode 0600). It writes nothing into the store. The OpenViking row of the operations footer shows the alarm; see [the footer signals](../tenantext/docs/ops-footer.md#memory-status-stack).
+
+A store that the check cannot read, a store without an archive, a damaged pause file, a damaged state file, and a state older than 2.5 hours show as `extraction not checked`. Without a state file the row shows no sign.
+
+Install the hourly timer as user units:
+
+1. Write the settings file with the kit clone and the folder of the OpenViking accounts. Add a `PATH` line when `node` is not in `~/.local/bin`, `/usr/local/bin`, `/usr/bin` or `/bin`.
+
+   ```sh
+   install -d -m 700 ~/.config/tenant-pi/memory-chain
+   printf 'KIT=%s\nSTORE=%s\n' "$PWD" "<store>" > ~/.config/tenant-pi/memory-chain/extraction-alarm.env
+   ```
+
+2. Install and start the units.
+
+   ```sh
+   install -D -m 644 -t ~/.config/systemd/user packages/memory-chain/systemd/tenant-extraction-alarm.service packages/memory-chain/systemd/tenant-extraction-alarm.timer
+   systemctl --user daemon-reload
+   systemctl --user enable --now tenant-extraction-alarm.timer
+   systemctl --user start tenant-extraction-alarm.service
+   ```
+
+3. Read the state file. `alarm` is `false` for a healthy store.
+
+A timer with no login needs `loginctl enable-linger $USER`. To remove the check, disable the timer, delete the two units and delete the state file. The state file must go too: an old one shows as `extraction not checked`.
 
 ## Tests
 

@@ -22,6 +22,7 @@ Let `SKILL_ROOT` be the directory that contains this SKILL.md. The script is `$S
 ## Loop
 
 1. **Resolve** the branch, its pushed commit and the remote. The user's word decides the remote, then the upstream of the branch. With several remotes and neither, ask. When the local branch has commits that are not on the remote and that this loop did not make, name them and ask before you push them, unless the user already asked for that push.
+   When the local branch is missing or at another commit, take the full hash from `git ls-remote <remote> refs/heads/<branch>` and add `--commit <full hash>` to each `ci.py` call below. When the branch moves on, the call ends with exit 2 and names the new commit. A repair also needs a checkout at the red commit, as step 1 of fix-ci says.
    Name each check that must run with `--require`, as `status` prints it; `*` matches any text.
    With an open pull request or a protected branch, find the required checks now, before the first look, and name each one. On GitHub, `ci.py --help` gives the command that lists them. When you cannot read them, the loop goes on, but its result is not green: for exit 0 report "the checks that ran passed; the required checks are not known", and for another result its real state and that the required checks are not known.
 2. **Look** with `ci.py status --remote <remote> --branch <branch>` and each `--require`. A failure that is already there goes to step 4 before any wait.
@@ -34,13 +35,13 @@ Let `SKILL_ROOT` be the directory that contains this SKILL.md. The script is `$S
    | Result | What to do |
    | --- | --- |
    | green (0) | Check that the branch on the remote is still at this commit, then report. |
-   | failed (1) | `ci.py logs --remote <remote> --branch <branch>` saves the logs. Watch only: report the first error and stop. Else repair one cause with fix-ci. A cancelled check has no cause in the code: find out who or what cancelled it. |
-   | cannot read (2) | Correct the access or the arguments one time, then report. A commit that another ref shares can end here for good. |
+   | failed (1) | `ci.py logs --remote <remote> --branch <branch> --commit <full hash of the failed result>` saves the logs. Watch only: report the first error and stop. Else repair one cause with fix-ci. A cancelled check has no cause in the code: find out who or what cancelled it. |
+   | cannot read (2) | Correct the access or the arguments one time, then report. A branch that moved on is a result: report the old and the new commit. A commit that another ref shares can end here for good. |
    | no checks (3) | Not green. Find out if a workflow should start for this branch, and report. |
-   | not finished (4) | Watch one more time. Then stop and report each open check with the state that the host gives, such as queued; a `missing` one never reported. |
+   | not finished (4) | Watch one more time, with `--commit <full hash of this result>`. Then stop and report each open check with the state that the host gives, such as queued; a `missing` one never reported. |
    | skipped (5) | Not green. Read the condition in the workflow, and report which checks did not run and why. |
 
-5. **Look again** after each push: find the required checks again as in step 1, then go on from step 2 with the new commit. The set of checks can change with a push.
+5. **Look again** after each push: find the required checks again as in step 1, then go on from step 2 with `--commit <full hash that was pushed>` in each `ci.py` call, in place of the old hash: the local branch can still be at an older commit. The set of checks can change with a push.
 
 A coordinator session keeps the watch itself.
 

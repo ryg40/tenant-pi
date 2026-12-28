@@ -43,6 +43,8 @@ export interface LimitsAccount {
   /** Allowlisted Codex plan, e.g. `pro_lite`. */ plan?: string;
   /** `false`: the account is configured but has no login. The footer shows `no login` and raises no alert. */
   login?: false;
+  /** `true`: the saved login is past its expiry (a Claude slot that is not live). The windows are the last reading, or none. The footer shows `login expired` and raises no error. */
+  expired?: true;
   /** Codex accounts with a token file only. Kept apart from the windows and their reset times. */
   period?: LimitsPeriod;
   /** A short fact after the chips of a stacked row, in a long and a short form; for example the source of the OpenRouter money left. Never an alert. */
@@ -72,8 +74,10 @@ export type OkknowState = "connected" | "no-credentials" | "unreachable" | "auth
 export type ServrState = "running" | "stopped" | "error";
 /** `url`: the index page, only an http(s) URL with no control character. It is the link target of the row, never row text. */
 export interface ServrServer { state: ServrState; url?: string }
+/** The sign of the hourly check of OpenViking extractions. `waiting`: archives without a result, or a pause of OpenViking. `no-check`: the check gives no current result. */
+export type ExtractionAlarm = { kind: "failing"; percent: number; streak: number } | { kind: "waiting"; archives: number; paused: boolean } | { kind: "no-check" };
 export interface MemorySnapshot {
-  ov?: MemoryActivity & { added?: number; pendingTokens?: number; threshold?: number };
+  ov?: MemoryActivity & { added?: number; pendingTokens?: number; threshold?: number; extraction?: ExtractionAlarm };
   /** Present when okknow has an origin, or when the session called an okknow MCP tool. */
   ok?: MemoryActivity & { state?: OkknowState };
   wiki?: MemoryActivity & { state: StatusState; model?: string; sessionModel?: boolean; recalled?: number; suggestCapture: boolean };

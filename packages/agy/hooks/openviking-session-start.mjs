@@ -10,7 +10,7 @@
 // what agy would get.
 // Every path prints valid JSON ({} for no injection) and exits 0.
 import {
-	CLIENT_ID, FETCH_DEADLINE_MS, dryReport, emit, injection, isDryRun, loadPlugin, parseInput,
+	CLIENT_ID, FETCH_DEADLINE_MS, dryReport, emit, injection, isDryRun, loadHookConfig, loadPlugin, parseInput,
 	readStdin, sweepIdleCommits, withDeadline, workspaceCwd,
 } from "./openviking-lib.mjs";
 
@@ -22,7 +22,7 @@ const started = Date.now();
 async function sessionStart(input) {
 	const plugin = await loadPlugin();
 	const cwd = workspaceCwd(input);
-	const cfg = plugin.loadAgentHookConfig(CLIENT_ID, cwd);
+	const cfg = loadHookConfig(plugin, cwd);
 	const { log } = plugin.createAgentLogger(CLIENT_ID, "session-start", cfg);
 	if (cfg.enabled === false || cfg.noAutoInject) return log("skip", { reason: "disabled" });
 	if (plugin.isBypassed(cfg, { sessionId: String(input.conversationId || ""), cwd })) {

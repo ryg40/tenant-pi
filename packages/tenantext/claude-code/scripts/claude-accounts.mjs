@@ -7,12 +7,13 @@
  * `CLAUDE_CONFIG_DIR=<slot folder> claude auth status` works in it. `state.json` names the active slot.
  * `login` runs `claude auth login` in a private folder outside the slots. It updates the live login only for the live slot.
  * `login` and `use` change only `claudeAiOauth` in the live credentials and `oauthAccount` in the live `.claude.json`.
- * Neither touches memory, settings, plugins, skills or sessions. This module never sends an OAuth request: the
- * official `claude` program renews a token. The meters import the read helpers; only the owner's command writes.
+ * Neither touches memory, settings, plugins, skills or sessions. This module never sends an OAuth request and never
+ * renews a token: Claude Code renews its own login when it runs in the folder (`claude1`, `claude2` or `claude3`).
+ * The meters import the read helpers; only the owner's command writes.
  */
-import { spawn, spawnSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import { createHash, hash, randomUUID } from "node:crypto";
-import { chmodSync, closeSync, existsSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync, writeSync } from "node:fs";
+import { chmodSync, closeSync, existsSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, userInfo } from "node:os";
 import { debuglog, isDeepStrictEqual } from "node:util";
 import { dirname, join, resolve as resolvePath } from "node:path";
@@ -250,8 +251,7 @@ export function slotOfLive(root, env = process.env, home = homedir(), read = rea
 
 /**
  * Where each slot's login lives now, for the meters. The live slot reads the live config folder; another slot reads
- * its slot folder. `renewable` is false for the live slot and for the slot the state names active: renewing a saved
- * copy of the live account would rotate its refresh token and end the live login.
+ * its slot folder.
  */
 export function slotSources(root, env = process.env, home = homedir(), read = readJson) {
 	checkPending(root);
@@ -262,9 +262,11 @@ export function slotSources(root, env = process.env, home = homedir(), read = re
 	const current = id(liveClaudeJson(env, home));
 	const saved = Object.fromEntries(SLOTS.map(s => [s, id(join(slotDir(root, s), ".claude.json"))]));
 	const live = present(current) ? SLOTS.find(s => saved[s] === current) : undefined;
+	// Only a background poll may check expiry when the Keychain can override a file.
+	const keychain = Boolean(keychainService("", home));
 	return SLOTS.map(slot => ({
 		slot, active: slot === live, configDir: slot === live ? liveDir(env, home) : slotDir(root, slot),
-		renewable: slot !== live && slot !== state.active, accountKey: accountKey(saved[slot]),
+		accountKey: accountKey(saved[slot]), ...(keychain ? { keychain: true } : {}),
 	}));
 }
 
@@ -565,41 +567,26 @@ function accountStatus({ env = process.env, home = homedir(), now = Date.now(), 
 	return { store: state !== undefined, stateActive: state?.active, liveSaved, slots, recovery };
 }
 
-/** One renewal try per slot in each period, the same for every client (the Pi meter and the status line). */
-export const RENEW_PERIOD_MS = 60 * 60_000;
+/** A token must be printable ASCII with no space, as the usage meter requires (anthropic-usage/detect.ts). */
+const isToken = value => typeof value === "string" && /^[\x21-\x7e]{16,4096}$/.test(value);
 /**
- * Claim the one renewal try of a slot that is not live in the current period of `RENEW_PERIOD_MS`, for every client.
- * The claim is the exclusive create of `<cacheDir>/renew-<slot>-<period>.json`: when two clients start together, one
- * create fails. A claim file of an earlier period is removed. Not verified: that `claude auth status` renews an
- * expired token.
+ * A saved login has no active token: no valid access token, or no future `expiresAt`. The rule of
+ * anthropic-usage/detect.ts. No login (no `claudeAiOauth` object) is not expired.
  */
-export function claimRenew(cacheDir, slot, now) {
-	const period = Math.floor(now / RENEW_PERIOD_MS), name = `renew-${slot}-${period}.json`;
-	try {
-		mkdirSync(cacheDir, { recursive: true, mode: 0o700 });
-		const fd = openSync(join(cacheDir, name), "wx", 0o600);
-		try { writeSync(fd, JSON.stringify({ attemptAt: now })); } finally { closeSync(fd); }
-	} catch { return false; }
-	try {
-		for (const file of readdirSync(cacheDir)) if (file !== name && file.startsWith(`renew-${slot}-`) && file.endsWith(".json")) rmSync(join(cacheDir, file), { force: true });
-	} catch { /* An old claim file is harmless. */ }
-	return true;
+export function tokenExpired(oauth, now) {
+	const login = record(oauth);
+	if (!login) return false;
+	return !(isToken(login.accessToken) && typeof login.expiresAt === "number" && Number.isFinite(login.expiresAt) && login.expiresAt > now);
 }
-/** Run `claude auth status` in the slot folder. SIGTERM after `timeoutMs`, SIGKILL `killMs` later; it always resolves. */
-export function renewSlot(configDir, { env = process.env, home = env.HOME ?? homedir(), claude = "claude", timeoutMs = 20_000, killMs = 2_000 } = {}) {
-	return new Promise(resolve => {
-		try { checkHome(env, home); checkPending(accountsRoot(env, home)); }
-		catch { resolve(false); return; }
-		let child;
-		try { child = spawn(claude, ["auth", "status"], { stdio: "ignore", env: { ...env, CLAUDE_CONFIG_DIR: configDir } }); }
-		catch { resolve(false); return; }
-		let done = false, kill;
-		const end = ok => { if (done) return; done = true; clearTimeout(term); clearTimeout(kill); resolve(ok); };
-		const term = setTimeout(() => {
-			try { child.kill("SIGTERM"); } catch { /* It has ended. */ }
-			kill = setTimeout(() => { try { child.kill("SIGKILL"); } catch { /* It has ended. */ } end(false); }, killMs);
-		}, timeoutMs);
-		child.on("error", () => end(false));
-		child.on("exit", code => end(code === 0));
-	});
-}
+/** Default poll period of the Anthropic usage meters (Pi footer and Claude Code status line), in seconds: one hour. */
+export const DEFAULT_POLL_SECONDS = 3600;
+/** A usage reading is fresh while it is younger than two poll periods and one five-minute attempt period. */
+export const READING_GRACE_MS = 5 * 60_000;
+export const readingLifetimeMs = pollMs => 2 * pollMs + READING_GRACE_MS;
+export const freshReading = (at, now, pollMs) => typeof at === "number" && Number.isFinite(at) && at <= now && now - at < readingLifetimeMs(pollMs);
+/**
+ * The `login expired` mark of a slot row, the same in the Pi footer and the Claude Code status line: the saved login of a
+ * slot that is not live has no active token, and no usage reading of the slot is fresh. Nothing renews the login: the
+ * owner starts the slot command (`claude1`, `claude2` or `claude3`) once, and Claude Code renews its own login.
+ */
+export const loginExpiredMark = (oauth, readingAt, now, pollMs) => tokenExpired(oauth, now) && !freshReading(readingAt, now, pollMs);

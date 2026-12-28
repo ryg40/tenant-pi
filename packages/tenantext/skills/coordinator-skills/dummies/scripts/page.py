@@ -1,78 +1,69 @@
 #!/usr/bin/env python3
-"""Keep the human session log of a project: the page DUMMIES.
+"""Keep the human session log of a project: one local file, the newest entry first.
 
-Each read and each write of the knowledge base goes through the `okknow`
-command. This script reads no credential, and it opens no data directory and
-no port of the knowledge base. With `--file <path>` the log and its archive
-are local files, and `okknow` is not used.
+In a Git repository the log is `.local/DUMMIES.md` of the main checkout, also for a
+call from a worktree. The file stays out of commits: before a write, `add` makes sure
+that `info/exclude` of the shared Git directory has the line `/.local/DUMMIES.md`, and
+that Git ignores the path. A file that Git tracks stops the write.
+Outside a Git repository the log is
+`<XDG_CONFIG_HOME or ~/.config>/dummies-skill/logs/<project>/DUMMIES.md`.
+Only the user can read the file (mode 0600). The script uses no network.
 
-Usage: page.py heading [options] [--summary TEXT] [--zone ZONE]
-       page.py init    [options] [--zone ZONE] [--title TEXT]
-       page.py add     [options] --summary TEXT [--body-file FILE] [--again] [--zone ZONE]
-       page.py trim    [--project SLUG] [--page NAME] [--file PATH]
-       page.py recent  [options] [--entries N] [--lines N]
-       page.py check   [options]
+Usage: page.py add    --summary TEXT [--again] [options] < BODY
+       page.py recent [--entries N] [--lines N] [options]
+       page.py check  [options]
 
-    heading  print the entry heading and the record line of this session; no write
-    init     create the page from the template when it does not exist, and add one
-             pointer line to the `handoffs` page of the project when that page exists
     add      add one entry directly below the entries heading. The body comes from
-             standard input or from --body-file. The script makes the heading, reads
-             the page back and proves that each older entry is unchanged. Then it runs trim
-    trim     when the page has more than 20 entries, keep the 10 newest and archive the rest.
-             Below that limit, only finish an interrupted move
+             standard input. The script makes the heading, and it makes the file when
+             it is absent. It reads the file back and proves that each older entry is
+             unchanged. One session writes at a time: another one waits
     recent   print the summary input: the newest entry, and the label lines of each
              older one that say what is important, what is open and what is next
-    check    check the page against the contract
+    check    check the log against the contract
 
-Options: --project SLUG    the page is projects/SLUG/DUMMIES. Default: the name of the
-                           directory of the repository. Outside a Git repository the
-                           option is necessary
-         --page NAME       another page name
-         --file PATH       a local file in place of the knowledge base
-         --harness pi|claude|agy, --agent TEXT, --model TEXT, --session ID, --session-file PATH
-                           the session data, when the script cannot read it. `add`
-                           needs a session identifier. An agy session gives
-                           --model and --session itself
-A zone is a label and a fixed UTC offset, for example "UTC (UTC+00:00)".
+Options: --project SLUG    the name of the project, only outside a Git repository.
+                           It is necessary there
+         --harness pi|claude|agy
+                           the harness, when the script cannot detect it
+         --model TEXT, --session ID
+                           only for `add`: the session data, when the script cannot
+                           read it. `add` needs a session identifier. An agy session
+                           gives both itself
 The variable DUMMIES_NOW (an ISO time) replaces the clock. It is for tests only:
 when it is set, each heading has that time and not the time of the write.
 
-With the log off (`state.py log off`), `add` writes nothing, runs no okknow
-command, prints `log: off, no entry` and exits 0. With no okknow command and no
-`--file`, each command uses the local log of the project:
-`<XDG_CONFIG_HOME or ~/.config>/dummies-skill/logs/<project>/DUMMIES.md`
-(directory 0700, file 0600). A new local log takes the zone of the system clock.
+With the log off (`state.py log off`), `add` writes nothing, prints
+`log: off, no entry` and exits 0. A new file takes the zone of the system clock.
 
 Exit codes: 0 done; 1 a fault of the script; 2 wrong arguments or a refused
-input; 3 the okknow command or the file failed; 5 the session has an entry
-already; 6 the page is absent; 7 a new page needs a zone from the user; 8 the
-page does not follow the contract; 9 the write is not proven.
+input; 3 the file cannot be read or written, or Git can put it into a commit;
+5 the session has an entry already; 6 the file is absent; 8 the file does not
+follow the contract; 9 the write is not proven. After each `add` and each failure,
+a line `page.py: next: ...` on standard error says what the agent does now (NEXT
+below).
 Python 3.11 standard library only.
 """
 import argparse
+import contextlib
 import datetime
+import fcntl
 import glob
 import json
 import os
 import re
-import shutil
-import subprocess
 import sys
+import time
 
 # A run of the script leaves no cache directory in the skill directory.
 sys.dont_write_bytecode = True
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from dummies_lib import (EDITION_HARNESSES, Stop, detect_harness, edition_harness, harness_options,  # noqa: E402
-                         herdr_agent, home, local_log_path, log_state, project_slug, short, write_text)
+from dummies_lib import (EDITION_HARNESSES, LOG_IN_REPOSITORY, Stop, detect_harness, edition_harness, git,  # noqa: E402
+                         harness_options, herdr_agent, home, local_log_path, log_state, main_checkout, short, slug,
+                         write_text)
 
 SKILL_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 TEMPLATE = os.path.join(SKILL_DIR, "page-template.md")
-TRIM_ABOVE = 20
-KEEP_ENTRIES = 10
-# OpenKnowledge opens a page only up to 512 KiB. An archive page stays below this safe size; the next entries go
-# to a new numbered archive page.
-ARCHIVE_SAFE_BYTES = 400 * 1024
+LOCK_SECONDS = 60
 ENTRIES_HEADING = "## Session entries"
 PLACEHOLDER = "No entry yet."
 LABELS = ("Important", "Open", "Next", "Goal")
@@ -81,7 +72,7 @@ OLD_LABELS = ("Goal", "Executed", "Relevance", "Effects", "Next")
 MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
 AGENTS = {"claude": "Claude Code", "pi": "Pi", "agy": "Antigravity"}
 SUMMARY_WORDS = 12
-ZONE = re.compile(r"(?P<label>[A-Za-z][A-Za-z0-9_/+-]{0,31}) \(UTC(?P<sign>[+-])(?P<hours>[0-9]{2}):(?P<minutes>[0-9]{2})\)")
+ZONE = re.compile(r"(?P<label>[A-Za-z][A-Za-z0-9_/+:-]{0,31}) \(UTC(?P<sign>[+-])(?P<hours>[0-9]{2}):(?P<minutes>[0-9]{2})\)")
 HEADING = re.compile(
     r"### (?P<month>%s) (?P<day>[0-9]{1,2}), (?P<year>[0-9]{4}), (?P<hour>[0-9]{1,2}):(?P<minute>[0-9]{2}) "
     r"(?P<half>AM|PM) (?P<zone>\S+) \| Agent: (?P<agent>[^|]+?) \| Model: (?P<model>[^|]+?) \| (?P<summary>\S.*)"
@@ -106,6 +97,30 @@ _EXTENSION = re.compile(r"\.[A-Za-z0-9]{1,8}\Z")
 _BLOB = re.compile(r"(?=.*[A-Z])(?=.*[a-z])(?=.*[0-9])[A-Za-z0-9+/=_-]{20,}\Z")
 # The characters of a key or of a token. A value with a bracket is program text, not a key.
 _KEY_TEXT = re.compile(r"[A-Za-z0-9_.~/+=:@%-]+\Z")
+
+
+# What the agent does after each exit code. LOG.md only points here, so a text never permits more than the rules of the
+# log: no write by another way, no second write that can make a second entry, and no repair without the user.
+NEXT = {
+    1: "give the user the message. The entry can be in the log: read the file before you run a command again. "
+       "Do not write the file in another way.",
+    2: "nothing was added. Correct what the message names, then run the command again. When a line is refused as a "
+       "credential and holds none, write it in other words. Never write a credential: name its place, not its value.",
+    3: "give the user the message. Do not write the file in another way.",
+    5: "stop. Earlier entries stay as they are. Only for a correction, or for later work of the same session, run the "
+       "same command with `--again`. The summary of a correction starts with `Correction:`.",
+    6: "the log is absent: tell the user that. The log of a project starts with its first entry: LOG.md of the dummies "
+       "skill gives the whole `add`.",
+    8: "give the user the message and the findings that `page.py check` prints (outside a Git repository, with "
+       "`--project <slug>`). Do not repair the file without the user.",
+    9: "give the user the message. Read the file. Do not write again.",
+}
+
+
+def say_next(text):
+    """The next step, on standard error: standard output holds only the result line."""
+    sys.stdout.flush()  # the result line comes first, also in a pipe
+    print(f"page.py: next: {text}", file=sys.stderr)
 
 
 def name_words(name):
@@ -164,221 +179,149 @@ CREDENTIALS = (
 )
 
 
-# --- the two stores -------------------------------------------------------------
+# --- the file ---------------------------------------------------------------------
 
-class Okknow:
-    """The knowledge base, through the `okknow` command only."""
+class Log:
+    """The log file of this call. `root` and `common` are the main checkout and the shared Git directory, or None."""
 
-    name = "okknow"
+    def __init__(self, project):
+        found = main_checkout()
+        if found:
+            if project:
+                raise Stop(2, "in a Git repository the log is the file of the repository. Leave --project out.")
+            self.root, self.common = found
+            self.path = os.path.join(self.root, *LOG_IN_REPOSITORY.split("/"))
+            self.project = slug(os.path.basename(self.root))
+            return
+        if not project:
+            raise Stop(2, "the project is not known: the current directory is not in a Git repository with a main "
+                          "checkout, or the git command is absent. Add --project <slug>.")
+        if not re.fullmatch(r"[a-z0-9][a-z0-9_-]*", project):
+            raise Stop(2, "the project is a slug: small letters, digits, `_` and `-`. Its first character is a letter "
+                          "or a digit.")
+        self.root = self.common = None
+        self.path, self.project = local_log_path(project), project
 
-    def archive_target(self, page, number=1):
-        """(store, name) of archive page `number`. Page 1 is `<page>-archive`, page n is `<page>-archive-<n>`."""
-        return self, page + "-archive" + (f"-{number}" if number > 1 else "")
+    @property
+    def name(self):
+        return short(self.path)
 
-    def archive_numbers(self, page):
-        """The numbers n of the pages `<page>-archive-<n>` that exist, from one `okknow ls` of the folder."""
-        folder, base = os.path.split(page)
-        done = self._run(["--json", "ls", *([folder] if folder else [])])
-        if done.returncode != 0:
-            self._fail(done, "ls")
+    def read(self):
         try:
-            result = json.loads(done.stdout)
-            text = result.get("text")
-        except (ValueError, AttributeError):
-            result, text = {}, None
-        if not isinstance(text, str):
-            raise Stop(3, "okknow ls gave no JSON object with a text field")
-        if result.get("stdoutTruncated", False) is not False:
-            raise Stop(3, f"okknow ls of {folder or '.'} gave an incomplete listing. No archive page was selected.")
-        return archive_numbers(base + "-archive-", ".md", [line.strip() for line in text.splitlines()])
-
-    def _run(self, arguments, text=None):
-        try:
-            done = subprocess.run(["okknow", *arguments], input=text, capture_output=True, encoding="utf-8",
-                                  errors="replace", timeout=180)
-        except (OSError, subprocess.SubprocessError) as error:
-            raise Stop(3, f"okknow {arguments[0]} did not run: {type(error).__name__}") from None
-        return done
-
-    def _fail(self, done, what):
-        lines = (done.stderr or done.stdout or "").strip().splitlines()
-        raise Stop(3, f"okknow {what} failed with exit {done.returncode}: {lines[-1][:300] if lines else 'no message'}")
-
-    def read(self, page):
-        done = self._run(["--json", "read", page])
-        if done.returncode == 1 and "not found" in done.stderr:
-            return None
-        if done.returncode != 0:
-            message = done.stderr or done.stdout or ""
-            if "-archive" in page and re.search(r"(?i)DocumentOpenSizeLimitError|size limit", message):
-                raise Stop(3, f"okknow read of {page} failed with exit {done.returncode}: the page is over the open "
-                              "size limit of the server (512 KiB). Older archive pages stay as they are.")
-            if "-archive" in page and "HTTP 500" in message:
-                raise Stop(3, f"okknow read of {page} failed with exit {done.returncode}: HTTP 500. A page over the "
-                              "open size limit of the server (512 KiB) gives this error.")
-            self._fail(done, "read")
-        try:
-            return json.loads(done.stdout)["content"]
-        except (ValueError, KeyError, TypeError):
-            raise Stop(3, "okknow read gave no JSON object with a content field") from None
-
-    def create(self, page, text, summary):
-        done = self._run(["write", page, "-", "--summary", summary], text)
-        if done.returncode != 0:
-            self._fail(done, "write")
-
-    def append(self, page, text, summary):
-        done = self._run(["write", page, "-", "--append", "--summary", summary], text)
-        if done.returncode != 0:
-            self._fail(done, "write --append")
-
-    def edit(self, page, find, replace, occurrence, summary):
-        document = {"path": page, "find": find, "replace": replace}
-        if occurrence:
-            document["occurrence"] = occurrence
-        done = self._run(["call", "edit", "-"], json.dumps({"document": document, "summary": summary}))
-        if done.returncode != 0:
-            self._fail(done, "call edit")
-
-    def zones(self, page):
-        """(page name, zone text) for each other DUMMIES page of the knowledge base, with one read-only call."""
-        done = self._run(["call", "exec", json.dumps({"command": "find . -name DUMMIES.md"})])
-        if done.returncode != 0:
-            return []
-        try:
-            result = json.loads(done.stdout)
-        except ValueError:
-            return []
-        content = result.get("structuredContent") if isinstance(result, dict) else None
-        found = []
-        for item in (content or {}).get("enrichedPaths") or []:
-            if isinstance(item, dict) and isinstance(item.get("path"), str) and item["path"].endswith("DUMMIES.md"):
-                zone = (item.get("frontmatter") or {}).get("timezone")
-                found.append((page_name(item["path"]), zone if isinstance(zone, str) else None))
-        if not found:
-            text = (content or {}).get("text") or ""
-            found = [(page_name(line.strip()), None) for line in text.splitlines()
-                     if re.fullmatch(r"(?:\./)?(?:[^\s/]+/)*DUMMIES\.md", line.strip())]
-        pages = []
-        for name, zone in found:
-            if name == page:
-                continue
-            if zone is None:
-                other = self.read(name)
-                zone = frontmatter(other)[0].get("timezone") if other else None
-            pages.append((name, zone))
-        return pages
-
-
-class LocalFile:
-    """One local file: a file that the user named, or the local log of the project on a host with no okknow."""
-
-    name = "file"
-
-    def __init__(self, path, private=False):
-        self.path = os.path.abspath(os.path.expanduser(path))
-        # The local log of the project: its directory is 0700, the file is 0600, and a new file takes the zone
-        # of the system clock.
-        self.private = private
-
-    def archive_target(self, page, number=1):
-        stem, extension = os.path.splitext(self.path)
-        archive = LocalFile(stem + "-archive" + (f"-{number}" if number > 1 else "") + extension, self.private)
-        return archive, short(archive.path)
-
-    def archive_numbers(self, page):
-        directory, name = os.path.split(self.path)
-        stem, extension = os.path.splitext(name)
-        try:
-            names = os.listdir(directory)
-        except FileNotFoundError:
-            return []
-        except OSError as error:
-            raise Stop(3, f"the directory is not readable: {short(directory)}: {type(error).__name__}") from None
-        return archive_numbers(stem + "-archive-", extension, names)
-
-    def check_archive(self, target):
-        """Stop when this archive file is a link, is not a regular file, or is the log file of the store."""
-        if os.path.islink(self.path) or (os.path.lexists(self.path) and not os.path.isfile(self.path)):
-            raise Stop(3, f"the archive file is a symbolic link or not a regular file: {target}")
-
-    def read(self, page):
-        try:
-            with open(self.path, encoding="utf-8") as handle:
+            with open(self.path, encoding="utf-8", newline="") as handle:
                 return handle.read()
         except FileNotFoundError:
             return None
         except (OSError, UnicodeError) as error:
-            raise Stop(3, f"the file is not readable: {short(self.path)}: {type(error).__name__}") from None
+            raise Stop(3, f"the file is not readable: {self.name}: {type(error).__name__}") from None
 
-    def _write(self, text):
+    def load(self):
+        text = self.read()
+        if text is None:
+            raise Stop(6, f"the log is absent: {self.name}.")
+        return Page(text)
+
+    @contextlib.contextmanager
+    def lock(self):
+        """One writer at a time. The lock file is in the shared Git directory: Git never shows it."""
         try:
-            if self.private:
+            if self.common:
+                path = os.path.join(self.common, "dummies.lock")
+            else:
                 directory = os.path.dirname(self.path)
                 os.makedirs(directory, mode=0o700, exist_ok=True)
                 os.chmod(directory, 0o700)
-            write_text(self.path, text, mode=0o600 if self.private else None)
+                path = os.path.join(directory, ".lock")
+            handle = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
         except OSError as error:
-            raise Stop(3, f"the file is not writable: {short(self.path)}: {type(error).__name__}") from None
+            raise Stop(3, f"the lock of the log is not writable: {type(error).__name__}. Nothing is written.") from None
+        try:
+            end = time.monotonic() + LOCK_SECONDS
+            while True:
+                try:
+                    fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    break
+                except BlockingIOError:
+                    if time.monotonic() > end:
+                        raise Stop(3, f"another session holds the log for more than {LOCK_SECONDS} seconds: "
+                                      f"{short(path)}. Nothing is written.") from None
+                    time.sleep(0.05)
+                except OSError as error:
+                    raise Stop(3, f"the log cannot be locked: {type(error).__name__}. Nothing is written.") from None
+            yield
+        finally:
+            os.close(handle)
 
-    def create(self, page, text, summary):
-        if os.path.exists(self.path):
-            raise Stop(3, f"the file exists: {short(self.path)}")
-        self._write(text)
+    def keep_out_of_commits(self):
+        """Stop unless Git ignores the file. `info/exclude` always gets the line of the path, once: a rule in the
+        `.gitignore` of the present branch is gone after a checkout of a branch without it."""
+        if not self.root:
+            return
+        for path in (os.path.dirname(self.path), self.path):
+            if os.path.islink(path):
+                raise Stop(3, f"{short(path)} is a symbolic link. Nothing is written.")
+        directory = os.path.dirname(self.path)
+        if os.path.isdir(directory):
+            top = git("rev-parse", "--show-toplevel", cwd=directory)
+            if top and top.returncode == 0 and not os.path.samefile(top.stdout.removesuffix("\n"), self.root):
+                raise Stop(3, f"{short(directory)} is a Git repository of its own, so the log could get into a commit "
+                              "there. Nothing is written.")
+        # `ls-files` ends with 1 for a path that is not tracked, and `check-ignore` with 1 for one that is not ignored.
+        tracked = self._ask("ls-files", "--error-unmatch", "--", LOG_IN_REPOSITORY)
+        if tracked:
+            raise Stop(3, f"Git tracks {LOG_IN_REPOSITORY}, so the log would get into a commit. Nothing is written. The "
+                          f"user can end that with `git rm --cached {LOG_IN_REPOSITORY}` and a commit.")
+        exclude, line = os.path.join(self.common, "info", "exclude"), f"/{LOG_IN_REPOSITORY}".encode()
+        try:
+            try:
+                with open(exclude, "rb") as handle:
+                    old = handle.read()
+            except FileNotFoundError:
+                old = b""
+            missing = line not in old.splitlines()
+            if missing:
+                os.makedirs(os.path.dirname(exclude), exist_ok=True)
+                with open(exclude, "ab") as handle:
+                    handle.write((b"\n" if old and not old.endswith(b"\n") else b"") + line + b"\n")
+        except OSError as error:
+            # Also when another rule ignores the log now: that rule can go with the next checkout.
+            raise Stop(3, f"the line {line.decode()} cannot get into {short(exclude)}: {type(error).__name__}. Without it, "
+                          "the log could get into a commit of another branch. Nothing is written.") from None
+        if not self._ask("check-ignore", "-q", "--", LOG_IN_REPOSITORY):
+            if missing:
+                os.truncate(exclude, len(old))
+            raise Stop(3, f"a rule of the repository (`.gitignore` or `info/exclude`) keeps {LOG_IN_REPOSITORY} visible "
+                          "for Git, so the log could get into a commit. Nothing is written.")
 
-    def append(self, page, text, summary):
-        raise Stop(3, "a local file has no second page")
+    def _ask(self, *arguments):
+        """True for exit 0 of a Git question in the main checkout, False for exit 1. Else the write stops."""
+        done = git(*arguments, cwd=self.root)
+        if done is None or done.returncode not in (0, 1):
+            raise Stop(3, f"git {arguments[0]} gave no answer for {LOG_IN_REPOSITORY}. Nothing is written.")
+        return done.returncode == 0
 
-    def edit(self, page, find, replace, occurrence, summary):
-        text = self.read(page)
-        changed = replace_in_body(text or "", find, replace, occurrence)
-        if changed is None:
-            raise Stop(3, "the text to replace is not in the file")
-        self._write(changed)
+    def write(self, text, old):
+        def check():
+            if self.read() != old:
+                raise Stop(3, f"{self.name} changed during the command. Nothing is written.")
 
-    def zones(self, page):
-        return [("the system clock", system_zone())] if self.private else []
-
-
-def archive_numbers(prefix, suffix, names):
-    """The numbers n of the names `<prefix><n><suffix>`. Only the form 1, 2, 3 counts: a name such as
-    `-archive-02` stops the move, because it is not the page that the number names."""
-    pattern = re.compile(re.escape(prefix) + r"([0-9]+)" + re.escape(suffix))
-    numbers = set()
-    for item in names:
-        match = pattern.fullmatch(item)
-        if match is None:
-            continue
-        if not re.fullmatch(r"[1-9][0-9]*", match[1]):
-            raise Stop(9, f"the archive name {item} has no plain number. Rename it, then run the move again.")
-        numbers.add(int(match[1]))
-    return sorted(numbers)
+        try:
+            # The temporary file is in the Git directory: beside the log, `git add` of another session could take it.
+            write_text(self.path, text, mode=0o600, temporary_directory=self.common, check=check)
+        except OSError as error:
+            raise Stop(3, f"the file is not writable: {self.name}: {type(error).__name__}") from None
 
 
 def system_zone():
-    """The zone of the system clock now, as a label and a fixed offset. UTC when its name is no valid label."""
+    """The zone of the system clock now, as a label and a fixed offset. The label is the offset when the zone has no name."""
     moment = now().astimezone()
     offset = int(moment.utcoffset().total_seconds() // 60)
-    text = "%s (UTC%s%02d:%02d)" % (moment.tzname(), "-" if offset < 0 else "+", abs(offset) // 60, abs(offset) % 60)
-    return text if parse_zone(text) else "UTC (UTC+00:00)"
+    fixed = "UTC%s%02d:%02d" % ("-" if offset < 0 else "+", abs(offset) // 60, abs(offset) % 60)
+    text = f"{moment.tzname()} ({fixed})"
+    return text if parse_zone(text) else f"{fixed} ({fixed})"
 
 
-def page_name(path):
-    return re.sub(r"\.mdx?$", "", path.removeprefix("./"))
-
-
-def replace_in_body(text, find, replace, occurrence=None):
-    """The text with one match of `find` in the body replaced, or None. `occurrence` 1 is the first match."""
-    start = frontmatter(text)[1]
-    position = start - 1
-    for _ in range(occurrence or 1):
-        position = text.find(find, position + 1)
-        if position < 0:
-            return None
-    return text[:position] + replace + text[position + len(find):]
-
-
-# --- the page ---------------------------------------------------------------------
+# --- the text of the log ----------------------------------------------------------
 
 def frontmatter(text):
     """(fields, offset of the body). Only the `key: value` lines of the first block are read."""
@@ -425,7 +368,7 @@ class Entry:
 
 
 class Page:
-    """A page text, split at its entries heading. The entries are the `###` blocks below it."""
+    """The text of a log, split at its entries heading. The entries are the `###` blocks below it."""
 
     def __init__(self, text):
         self.text = text
@@ -444,7 +387,6 @@ class Page:
             elif not fenced and line.rstrip() == ENTRIES_HEADING:
                 marks.append(index)
         self.headings = len(marks)
-        self.heading_start = offsets[marks[0]] if marks else None
         self.head, self.preamble, self.footer, self.entries = text, "", "", []
         if self.headings != 1:
             return
@@ -469,7 +411,7 @@ class Page:
 
 
 def parse_zone(value):
-    """(label, tzinfo, text of the frontmatter field) of a zone text, or None."""
+    """(label, tzinfo) of a zone text, or None."""
     value = (value or "").strip()
     if value.upper() == "UTC":
         value = "UTC (UTC+00:00)"
@@ -477,7 +419,7 @@ def parse_zone(value):
     if not match or int(match["hours"]) > 14 or int(match["minutes"]) > 59:
         return None
     delta = datetime.timedelta(hours=int(match["hours"]), minutes=int(match["minutes"]))
-    return match["label"], datetime.timezone(delta if match["sign"] == "+" else -delta), value
+    return match["label"], datetime.timezone(delta if match["sign"] == "+" else -delta)
 
 
 def now():
@@ -533,11 +475,11 @@ def label_part(text):
 
 
 def findings(page):
-    """The contract findings of a page: a list of (rule, detail)."""
+    """The contract findings of a log: a list of (rule, detail)."""
     found = []
     zone = parse_zone(page.fields.get("timezone"))
     if not page.body_start:
-        found.append(("frontmatter", "the page has no frontmatter block with `type`, `title`, `description`, "
+        found.append(("frontmatter", "the log has no frontmatter block with `type`, `title`, `description`, "
                                      "`order` and `timezone`"))
     else:
         for key in ("type", "title", "description"):
@@ -549,9 +491,9 @@ def findings(page):
             found.append(("timezone", "the frontmatter field `timezone` is not a label and a fixed offset, "
                                       "for example `UTC (UTC+00:00)`"))
     if not re.search(r"(?m)^## Update contract\b", page.text[page.body_start:]):
-        found.append(("contract_section", "the page has no `## Update contract` section"))
+        found.append(("contract_section", "the log has no `## Update contract` section"))
     if page.headings != 1:
-        found.append(("entries_heading", f"the page has {page.headings} lines `{ENTRIES_HEADING}`, not one"))
+        found.append(("entries_heading", f"the log has {page.headings} lines `{ENTRIES_HEADING}`, not one"))
         return found
     before = None
     for number, entry in enumerate(page.entries, 1):
@@ -561,7 +503,7 @@ def findings(page):
                                           "Agent: <agent> | Model: <model> | <summary>`"))
         else:
             if zone and entry.match["zone"] != zone[0]:
-                found.append(("heading_zone", f"{where}: the zone of the heading is not the zone of the page"))
+                found.append(("heading_zone", f"{where}: the zone of the heading is not the zone of the log"))
             moment = entry.moment()
             if moment is None:
                 found.append(("heading_form", f"{where}: the date of the heading is not a date"))
@@ -622,10 +564,10 @@ def session_facts(args, env=None):
     record = herdr_agent(env)
     # A harness that this kit edition lacks is refused before a session file of it is read.
     harness = edition_harness(detect_harness(args.harness, env, record))
-    session, session_file = args.session, args.session_file
+    session, session_file = args.session, None
     if harness == "pi":
         session = session or env.get("PI_SESSION_ID")
-        session_file = session_file or env.get("PI_SESSION_FILE")
+        session_file = env.get("PI_SESSION_FILE")
     elif harness == "claude":
         session = session or env.get("CLAUDE_CODE_SESSION_ID")
     elif harness == "agy":
@@ -653,143 +595,30 @@ def session_facts(args, env=None):
         models, source = [clean(args.model)], "argument"
     if not models:
         models, source = ["unknown"], "not known"
-    agent = clean(args.agent) if args.agent else AGENTS.get(harness)
+    agent = AGENTS.get(harness)
     if not agent:
-        raise Stop(2, f"the agent is not known: add {harness_options('--agent <name>')}")
-    return {"harness": harness or "agent", "agent": agent, "model": ", ".join(models), "source": source,
+        raise Stop(2, f"the agent is not known: add {harness_options()}")
+    return {"agent": agent, "model": ", ".join(models), "source": source,
             "session": clean(session).replace(" ", "-") if session else "unknown"}
-
-
-def target(args):
-    """(store, page name, project slug) of the arguments."""
-    project = args.project or project_slug()
-    if project is None:
-        raise Stop(2, "the project is not known: the current directory is not in a Git repository, or the git "
-                      "command is absent. Add --project <slug>.")
-    if not re.fullmatch(r"[a-z0-9][a-z0-9_-]*", project):
-        raise Stop(2, "the project is a slug: small letters, digits, `_` and `-`. Its first character is a letter "
-                      "or a digit.")
-    page = page_name(args.page.strip().strip("/")) if args.page else f"projects/{project}/DUMMIES"
-    # A name that starts with `-` is an option for the okknow command, not a page.
-    if not page or page.startswith("-") or ".." in page.split("/") or re.search(r"\s", page):
-        raise Stop(2, "the page name is not valid: it has no `-` at its start, no `..` part and no white space")
-    if args.file:
-        return LocalFile(args.file), short(os.path.abspath(os.path.expanduser(args.file))), project
-    if not shutil.which("okknow"):
-        # A host with no knowledge base keeps the log in the config directory of the user, never in a repository.
-        path = local_log_path(project, page)
-        return LocalFile(path, private=True), short(path), project
-    return Okknow(), page, project
-
-
-def write_summary(facts, project, intent):
-    """The summary of a write: the agent, the model, the project and the intent, in 80 characters."""
-    return f"{facts['harness']}/{facts['model'].split(', ')[0]} {project}: {intent}"[:80]
 
 
 # --- the commands -----------------------------------------------------------------
 
-def load_page(store, name):
-    text = store.read(name)
-    if text is None:
-        raise Stop(6, f"the page is absent: {name}. Run init.")
-    return Page(text)
-
-
 def page_zone(page, name):
     zone = parse_zone(page.fields.get("timezone"))
     if not zone:
-        raise Stop(8, f"{name} has no valid `timezone` field in its frontmatter. Run check.")
+        raise Stop(8, f"{name} has no valid `timezone` field in its frontmatter.")
     return zone
 
 
-def entry_heading(facts, zone, summary):
-    moment = now().astimezone(zone[1])
-    return (heading_text(moment, zone[0], facts["agent"], facts["model"], summary),
-            f"Recorded: {moment.isoformat(timespec='seconds')} | Session: {facts['session']}")
-
-
-def new_page(store, name, project, args, facts):
-    """Create the page from the template. Return the lines for the result."""
-    if args.zone:
-        zone, source = parse_zone(args.zone), "the argument"
-        if not zone:
-            raise Stop(2, 'the zone is not a label and a fixed offset, for example "UTC (UTC+00:00)"')
-    else:
-        zone, source = None, None
-        for other, text in store.zones(name):
-            if parse_zone(text):
-                zone, source = parse_zone(text), other
-                break
-        if not zone:
-            raise Stop(7, f"a new page needs a zone, and no other DUMMIES page gives one. Ask the user one time for the "
-                          f"zone of {name}. Then run init --zone \"<label> (UTC+HH:MM)\". With no answer, run init --zone UTC.")
-    handoffs = handoffs_text = None
-    if store.name == "okknow" and "/" in name:
-        handoffs = name.rsplit("/", 1)[0] + "/handoffs"
-        handoffs_text = store.read(handoffs)
-        if handoffs_text is None:
-            handoffs = None
-    title = clean(args.title) if getattr(args, "title", None) else f"{project} human session log"
+def new_text(project, zone):
+    """The text of a new log, from the template of the skill."""
     try:
         with open(TEMPLATE, encoding="utf-8") as handle:
             template = handle.read()
     except OSError:
-        raise Stop(2, "the page template of the skill is absent: page-template.md") from None
-    text = (template.replace("{title}", title).replace("{slug}", project).replace("{zone}", zone[2])
-            .replace("{context}", "Earlier project context is in [handoffs](./handoffs.md).\n" if handoffs else ""))
-    store.create(name, text, write_summary(facts, project, "create the human session log"))
-    created = store.read(name)
-    problems = findings(Page(created)) if created is not None else [("absent", "the page is absent after the write")]
-    if problems:
-        raise Stop(9, f"{name} is written, but it does not follow the contract: " + "; ".join(rule for rule, _ in problems))
-    note = "none"
-    if handoffs:
-        note = "the pointer is there already"
-        if "DUMMIES" not in handoffs_text:
-            stamp = now().astimezone(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%MZ")
-            line_end = "" if not handoffs_text or handoffs_text.endswith("\n") else "\n"
-            store.append(handoffs, f"{line_end}- {stamp}: The human session log of this project is "
-                                   "[DUMMIES](./DUMMIES.md). Read its newest entry first. The dummies skill adds one "
-                                   "entry at the end of the work of a session.\n",
-                         write_summary(facts, project, "point at the human session log"))
-            note = "pointer added" if "DUMMIES" in (store.read(handoffs) or "") else "the pointer is not there after the write"
-    return f"created: {name} | zone: {zone[2]} (from {source}) | handoffs: {note}"
-
-
-def command_heading(args):
-    store, name, _ = target(args)
-    facts = session_facts(args)
-    text = store.read(name)
-    if text is None and not args.zone:
-        raise Stop(6, f"the page is absent: {name}. Run init, or add --zone.")
-    zone = page_zone(Page(text), name) if text is not None else parse_zone(args.zone)
-    if not zone:
-        raise Stop(2, 'the zone is not a label and a fixed offset, for example "UTC (UTC+00:00)"')
-    heading, record = entry_heading(facts, zone, clean(args.summary) if args.summary else "<summary>")
-    print(heading)
-    print(record)
-    print(f"model source: {facts['source']}")
-
-
-def command_init(args):
-    store, name, project = target(args)
-    text = store.read(name)
-    if text is not None:
-        zone = parse_zone(Page(text).fields.get("timezone"))
-        print(f"exists: {name} | zone: {zone[2] if zone else 'not valid'} | nothing written")
-        return
-    print(new_page(store, name, project, args, session_facts(args)))
-
-
-def read_body(args):
-    try:
-        if args.body_file and args.body_file != "-":
-            with open(args.body_file, encoding="utf-8") as handle:
-                return handle.read()
-        return sys.stdin.buffer.read().decode("utf-8")
-    except (OSError, UnicodeError) as error:
-        raise Stop(2, f"the body is not readable: {type(error).__name__}") from None
+        raise Stop(2, "the template of the skill is absent: page-template.md") from None
+    return template.replace("{title}", f"{project} human session log").replace("{slug}", project).replace("{zone}", zone)
 
 
 def checked_body(body):
@@ -801,7 +630,7 @@ def checked_body(body):
         lines.pop()
     body = "\n".join(lines)
     if not body:
-        raise Stop(2, "the body is empty. Give it on standard input or with --body-file.")
+        raise Stop(2, "the body is empty. Give it on standard input.")
     fenced = False
     for line in lines:
         if line.lstrip().startswith(("```", "~~~")):
@@ -818,292 +647,122 @@ def checked_body(body):
         raise Stop(2, "write the most important item of the four labels in CAPITAL LETTERS: three words or more")
     spaced = []
     for line in lines:
-        # A page shows each label as its own paragraph only with an empty line before it.
+        # A reader shows each label as its own paragraph only with an empty line before it.
         if LABEL_LINE.match(line.strip()) and spaced and spaced[-1]:
             spaced.append("")
         spaced.append(line)
     return "\n".join(spaced)
 
 
-def place(page, entry):
-    """(text to find, replacement, occurrence or None) for one edit that puts the entry below the entries heading."""
+def with_entry(page, entry):
+    """The text of the log with the entry directly below the entries heading, above each older entry."""
     if page.entries:
-        find, at, replace = page.entries[0].heading, page.entries[0].start, entry + "\n\n" + page.entries[0].heading
-    elif page.preamble.strip() == PLACEHOLDER:
-        find, at, replace = PLACEHOLDER, len(page.head) + page.preamble.index(PLACEHOLDER), entry
-    else:
-        find, at, replace = ENTRIES_HEADING, page.heading_start, ENTRIES_HEADING + "\n\n" + entry
-    if find in page.text[:page.body_start]:
-        raise Stop(8, "the line to edit is also in the frontmatter of the page")
-    body = page.text[page.body_start:]
-    return find, replace, (body.count(find, 0, at - page.body_start) + 1 if body.count(find) > 1 else None)
+        start = page.entries[0].start
+        return page.text[:start] + entry + "\n\n" + page.text[start:]
+    rest = page.preamble.replace(PLACEHOLDER, "", 1).strip()
+    parts = [page.head.rstrip(), entry, rest, page.footer.rstrip()]
+    return "\n\n".join(part for part in parts if part) + "\n"
 
 
-def prove(before, after, heading):
-    """(count of older entries that are unchanged, count of new entries of other writers, problems)."""
-    problems = []
-    if after.headings != 1:
-        return 0, 0, [f"the page has {after.headings} entries headings"]
-    if after.head != before.head or after.footer != before.footer:
-        problems.append("the text outside the entries changed")
-    new = [entry.text for entry in after.entries]
-    headings = [entry.heading for entry in after.entries]
-    if headings.count(heading) != 1:
-        problems.append(f"the new entry is on the page {headings.count(heading)} times")
-    kept, position, first_old = 0, 0, None
-    for entry in before.entries:
-        try:
-            position = new.index(entry.text, position)
-        except ValueError:
-            problems.append("an older entry changed (" + entry.heading[4:].split(" | ")[0] + ")")
-            continue
-        first_old = position if first_old is None else first_old
-        position += 1
-        kept += 1
-    if heading in headings and first_old is not None and headings.index(heading) > first_old:
-        problems.append("the new entry is not above the older entries")
-    return kept, max(0, len(new) - kept - headings.count(heading)), problems
-
-
-def archive_head(page):
-    fields = re.sub(r'''(?m)^(title:[ \t]*)(["']?)(.+?)\2[ \t]*$''', r"\1\2\3 archive\2",
-                    page.head[:page.body_start], count=1)
-    body = re.sub(r"(?m)^(# .+)$", r"\1 archive", page.head[page.body_start:], count=1)
-    return fields + body + page.preamble
-
-
-def archive_entries(store, name, page, summary):
-    """Copy overflow entries, prove the archive, then shorten the source. Return the two counts."""
-    if page.headings != 1:
-        raise Stop(8, f"{name} has {page.headings} lines `{ENTRIES_HEADING}`, not one. Run check.")
-    texts = [entry.text for entry in page.entries]
-    kept, moved = texts[:KEEP_ENTRIES], texts[KEEP_ENTRIES:]
-    if not moved:
-        return len(kept), 0
-    # The active archive is the numbered page with the highest number (2 or more), else `<name>-archive`.
-    # Page 1 (`-archive`, or `-archive-1` of a hand rename) is never read when a higher page exists.
-    numbers = store.archive_numbers(name)
-    active = max([number for number in numbers if number >= 2], default=1)
-    archive, target = store.archive_target(name, active)
-    check_archive(store, archive, target)
-    old = archive.read(target)
-    before = Page(old) if old is not None else None
-    previous = [entry.text for entry in before.entries] if before else []
-    # An overflow entry in both places means a previous copy succeeded but its removal did not. The copy went to
-    # the active archive: a move that starts a new page makes that page the active one. A later `add` can push a
-    # new entry into the overflow above the copied ones, so each overflow entry counts, not only the newest.
-    if len(texts) <= TRIM_ABOVE and not set(moved).intersection(previous):
-        return len(texts), 0
-    moving = set(moved)
-    if len(moving) != len(moved) or moving.intersection(kept):
-        raise Stop(9, f"{name} has identical entries. The move cannot be proven.")
-    if before is not None and before.headings != 1:
-        raise Stop(8, f"{target} has {before.headings} lines `{ENTRIES_HEADING}`, not one. Run check.")
-    present = set(previous)
-    missing = [text for text in moved if text not in present]
-    expected, credited = moved, 0
-    if before is not None and missing:
-        grown = replace_in_body(old, *place(before, "\n\n".join(missing)))
-        if grown is None or len(grown.encode("utf-8")) > ARCHIVE_SAFE_BYTES:
-            # The write would pass the safe size: the entries go to a new numbered page. The full page stays.
-            done = moved[len(missing):]
-            if moved[:len(missing)] != missing or previous[:len(done)] != done:
-                raise Stop(9, f"{target} has some of the moved entries, but not the oldest ones at its top in page "
-                              "order. Read the page and its archive pages.")
-            if any(previous.count(text) != 1 for text in done):
-                raise Stop(9, f"{target} has a moved entry more than one time. Read the page and its archive pages.")
-            if done:
-                # An interrupted move put the oldest entries on the full page. The two checks above prove each of
-                # them there once, in order. Remove exactly these entries from the source before the checks of the
-                # new page: a new page that cannot be written must not keep their second copy in the source.
-                # Then the new page gets the rest as a fresh move.
-                page = shorten(store, name, page, len(texts) - len(done), summary)
-                texts = [entry.text for entry in page.entries]
-                if texts[KEEP_ENTRIES:] != missing:
-                    raise Stop(9, f"the trim of {name} is not proven. Read the page and its archive.")
-                credited, moved, moving = len(done), missing, set(missing)
-            archive, target = store.archive_target(name, max([2] + [number + 1 for number in numbers]))
-            check_archive(store, archive, target)
-            if archive.read(target) is not None:
-                raise Stop(9, f"the new archive page exists already: {target}. Read the archive pages.")
-            check_size(target, archive_head(page) + "\n\n".join(missing) + "\n")
-            before, previous, expected = None, [], missing
-    if before is None:
-        text = archive_head(page) + "\n\n".join(expected) + "\n"
-        check_size(target, text)
-        archive.create(target, text, summary)
-    elif missing:
-        # `grown` above is the text after this edit, and it is within the safe size.
-        archive.edit(target, *place(before, "\n\n".join(missing)), summary)
-    # The proof reads back the page that this move wrote.
-    archived = [entry.text for entry in Page(archive.read(target) or "").entries]
-    if [text for text in archived if text in moving] != expected:
-        raise Stop(9, f"{target} does not have each moved entry exactly once in page order")
-    if previous and archived[-len(previous):] != previous:
-        raise Stop(9, f"an older entry changed in {target}")
-    after = shorten(store, name, page, KEEP_ENTRIES, summary)
-    return len(after.entries), len(moved) + credited
-
-
-def check_archive(store, archive, target):
-    if isinstance(store, LocalFile):
-        archive.check_archive(target)
-        if os.path.realpath(store.path) == os.path.realpath(archive.path):
-            raise Stop(3, "the log file and the archive are the same file")
-
-
-def check_size(target, text):
-    """Stop before a write that makes the archive page pass the safe size."""
-    size = len(text.encode("utf-8"))
-    if size > ARCHIVE_SAFE_BYTES:
-        raise Stop(9, f"the archive page {target} would have {size} bytes, more than {ARCHIVE_SAFE_BYTES}. Nothing "
-                      "is written to it and the page keeps its entries. Move fewer entries by hand.")
-
-
-def shorten(store, name, page, first, summary):
-    """Remove the entries from position `first` to the end of the page, prove the result, return the new page."""
-    texts = [entry.text for entry in page.entries]
-    keep, removed = texts[:first], set(texts[first:])
-
-    def remove(start, end):
-        # Include the separator before the block. Leave the whitespace before the footer (or EOF) intact.
-        preceding, final = page.entries[start - 1], page.entries[end]
-        block = page.text[preceding.start + len(preceding.text):final.start + len(final.text)]
-        if page.text.count(block, page.body_start) != 1:
-            raise Stop(9, f"the block to remove is not unique in {name}")
-        store.edit(name, block, "", None, summary)
-
-    by_entry = False
-    try:
-        remove(first, len(texts) - 1)
-    except Stop as stop:
-        if stop.code != 3 or len(texts) - first == 1:
-            raise
-        by_entry = True
-        for index in reversed(range(first, len(texts))):
-            remove(index, index)
-    after = Page(store.read(name) or "")
-    remaining = [entry.text for entry in after.entries]
-    if (after.headings != 1 or after.head != page.head or after.footer != page.footer or
-            remaining[-first:] != keep or removed.intersection(remaining)):
-        raise Stop(9, f"the trim of {name} is not proven. Read the page and its archive.")
-    if by_entry:
-        print(f"page.py: the block edit failed. Removed {len(texts) - first} entries one at a time.", file=sys.stderr)
-    return after
-
-
-def command_trim(args):
-    store, name, project = target(args)
-    kept, moved = archive_entries(store, name, load_page(store, name), f"page.py/trim {project}: trim DUMMIES"[:80])
-    print(f"trimmed: {name} | kept: {kept} | archived: {moved}")
+def prove(before, after, entry):
+    """Stop unless the text `after` holds the new entry first, then each older entry with no change."""
+    if ([entry] + [one.text for one in before.entries] != [one.text for one in after.entries]
+            or before.head.rstrip() != after.head.rstrip() or before.footer.rstrip() != after.footer.rstrip()):
+        raise Stop(9, "the new entry is not above the older entries, or an older text changed")
 
 
 def command_add(args):
-    # The switch of the user comes first: with the log off, add needs no knowledge base and no session data.
+    # The switch of the user comes first: with the log off, add needs no log file and no session data.
     if log_state() == "off":
         print("log: off, no entry")
+        say_next("the user turned the log off. Give no `added:` line.")
         return
-    store, name, project = target(args)
+    log = Log(args.project)
     summary = clean(args.summary or "")
     if not summary or len(summary.split()) > SUMMARY_WORDS:
         raise Stop(2, f"--summary is the result of the session in 1 to {SUMMARY_WORDS} words")
-    written = read_body(args)
+    try:
+        written = sys.stdin.buffer.read().decode("utf-8")
+    except (OSError, UnicodeError) as error:
+        raise Stop(2, f"the body is not readable: {type(error).__name__}") from None
     for part, text in (("summary", summary), ("body", written.replace("\r\n", "\n").lstrip("\n"))):
         hit = credential(text)
         if hit:
             raise Stop(2, f"refused: line {hit[0]} of the {part} looks like a credential ({hit[1]}). "
-                          "No credential in a page.")
+                          "No credential in the log.")
     body = checked_body(written)
     facts = session_facts(args)
     if facts["session"] == "unknown":
         raise Stop(2, "the session is not known: add --session <id>. Give the identifier that the harness has for "
                       "this session. When the harness has none, make one new unique text and give it in each add "
                       "of this session.")
-    text = store.read(name)
-    if text is None:
-        print(new_page(store, name, project, args, facts))
-        text = store.read(name)
-    before = Page(text)
-    if before.headings != 1:
-        raise Stop(8, f"{name} has {before.headings} lines `{ENTRIES_HEADING}`, not one. Run check.")
-    zone = page_zone(before, name)
-    if not args.again:
-        same = [entry for entry in before.entries if entry.session == facts["session"]]
+    with log.lock():
+        log.keep_out_of_commits()
+        text = log.read()
+        before = Page(new_text(log.project, system_zone()) if text is None else text)
+        if before.headings != 1:
+            raise Stop(8, f"{log.name} has {before.headings} lines `{ENTRIES_HEADING}`, not one.")
+        zone = page_zone(before, log.name)
+        same = [] if args.again else [one for one in before.entries if one.session == facts["session"]]
         if same:
             raise Stop(5, f"this session has an entry already ({same[0].heading[4:].split(' | ')[0]}). Earlier entries "
                           "stay as they are. For a correction or for later work of the same session, add a new entry "
                           "with --again.")
-    heading, record = entry_heading(facts, zone, summary)
-    if any(entry.heading == heading for entry in before.entries):
-        raise Stop(5, "an entry with this heading is on the page already. Change the summary.")
-    entry = f"{heading}\n\n{record}\n\n{body}"
-    find, replace, occurrence = place(before, entry)
-    store.edit(name, find, replace, occurrence, write_summary(facts, project, "add DUMMIES entry"))
-    written = store.read(name)
-    if written is None:
-        raise Stop(9, f"{name} is absent after the write")
-    after = Page(written)
-    kept, others, problems = prove(before, after, heading)
-    if problems:
-        raise Stop(9, f"the write to {name} is not proven: " + "; ".join(problems) + ". Read the page and its history.")
-    note = f" | new entries of other writers: {others}" if others else ""
-    try:
-        _, moved = archive_entries(store, name, after, write_summary(facts, project, "archive older DUMMIES entries"))
-        if moved:
-            note += f" | archived: {moved}"
-    except Stop as stop:
-        note += " | archive: not done"
-        print(f"page.py: archive: {stop}", file=sys.stderr)
-    print(f"added: {name} | {heading[4:].split(' | ')[0]} | Agent: {facts['agent']} | Model: {facts['model']} "
-          f"({facts['source']}) | older entries unchanged: {kept}{note}")
+        moment = now().astimezone(zone[1])
+        heading = heading_text(moment, zone[0], facts["agent"], facts["model"], summary)
+        if any(one.heading == heading for one in before.entries):
+            raise Stop(5, "an entry with this heading is in the log already. Change the summary.")
+        entry = (f"{heading}\n\nRecorded: {moment.isoformat(timespec='seconds')} | Session: {facts['session']}\n\n{body}")
+        after = with_entry(before, entry)
+        # The first proof comes before the write, so a fault here changes no file. The second one reads the file back.
+        try:
+            prove(before, Page(after), entry)
+        except Stop as stop:
+            raise Stop(8, f"{log.name} cannot take the entry: {stop}. Nothing is written.") from None
+        log.write(after, text)
+        try:
+            proven = log.read() == after
+        except Stop:  # Not exit 3: the entry can be in the file.
+            proven = False
+        if not proven:
+            raise Stop(9, f"the write to {log.name} is not proven: the file does not give the written text back.")
+    print(f"added: {log.name} | {heading[4:].split(' | ')[0]} | Agent: {facts['agent']} | Model: {facts['model']} "
+          f"({facts['source']}) | older entries unchanged: {len(before.entries)}")
+    say_next("give the user the `added:` line.")
 
 
 def command_recent(args):
-    store, name, _ = target(args)
-    page = load_page(store, name)
-    print(f"page: {name} | zone: {page.fields.get('timezone', 'not set')} | entries: {len(page.entries)}")
-    print("The page gives the last checked state, not a live status. Check a fact that can change before you act on it.")
+    log = Log(args.project)
+    page = log.load()
+    print(f"log: {log.name} | zone: {page.fields.get('timezone', 'not set')} | entries: {len(page.entries)}")
+    print("The log gives the last checked state, not a live status. Check a fact that can change before you act on it.")
     for number, entry in enumerate(page.entries[:max(1, args.entries)]):
         print()
         lines = entry.text.split("\n")
         if number == 0:
             print("\n".join(lines[:args.lines]))
             if len(lines) > args.lines:
-                print(f"[more lines of this entry on the page: {len(lines) - args.lines}]")
+                print(f"[more lines of this entry in the log: {len(lines) - args.lines}]")
         else:
             print(lines[0])
             # The new form gives three lines. The old form has no `Open` label: it gives two lines.
             print("\n".join(line for line in entry.labels()
                             if line.startswith(("**Important:**", "**Open:**", "**Relevance:**", "**Next:**"))))
     if not page.entries:
-        print("\nThe page has no entry.")
-    elif len(page.entries) >= KEEP_ENTRIES or len(page.entries) > args.entries:
-        notes = []
-        if len(page.entries) > args.entries:
-            notes.append(f"older entries on the page: {len(page.entries) - args.entries}")
-        if len(page.entries) >= KEEP_ENTRIES:
-            notes.append(f"above {TRIM_ABOVE} entries the page keeps the newest {KEEP_ENTRIES}; "
-                         f"earlier entries may be in {store.archive_target(name)[1]} and in the numbered archive "
-                         f"pages {numbered_hint(store, name)}")
-        print("\n[" + "; ".join(notes) + "]")
-
-
-def numbered_hint(store, name):
-    """The name of archive page n with `<n>` in place of the number. Only the generated suffix changes."""
-    first, numbered = store.archive_target(name)[1], store.archive_target(name, 2)[1]
-    stem, extension = os.path.splitext(first) if isinstance(store, LocalFile) else (first, "")
-    return stem + "-<n>" + extension if numbered == stem + "-2" + extension else numbered
+        print("\nThe log has no entry.")
+    elif len(page.entries) > args.entries:
+        print(f"\n[older entries in the log: {len(page.entries) - args.entries}]")
 
 
 def command_check(args):
-    store, name, _ = target(args)
-    page = load_page(store, name)
+    log = Log(args.project)
+    page = log.load()
     found = findings(page)
     for rule, detail in found:
         print(f"finding: {rule}: {detail}")
     if found:
-        raise Stop(8, f"check: {len(found)} findings in {name}")
-    print(f"check: valid | {name} | entries: {len(page.entries)} | zone: {page.fields['timezone']}")
+        raise Stop(8, f"check: {len(found)} findings in {log.name}")
+    print(f"check: valid | {log.name} | entries: {len(page.entries)} | zone: {page.fields['timezone']}")
 
 
 def main(argv=None):
@@ -1111,45 +770,38 @@ def main(argv=None):
         prog="page.py", description="Keep the human session log of a project.",
         epilog="The variable DUMMIES_NOW (an ISO time) replaces the clock. It is for tests only.")
     shared = argparse.ArgumentParser(add_help=False)
-    shared.add_argument("--project")
-    shared.add_argument("--page")
-    shared.add_argument("--file")
+    shared.add_argument("--project", help="the name of the project, only outside a Git repository")
     shared.add_argument("--harness", choices=EDITION_HARNESSES)
-    shared.add_argument("--agent")
-    shared.add_argument("--model")
-    shared.add_argument("--session")
-    shared.add_argument("--session-file")
     commands = parser.add_subparsers(dest="command", required=True)
-    one = commands.add_parser("heading", parents=[shared])
-    one.add_argument("--summary")
-    one.add_argument("--zone")
-    one = commands.add_parser("init", parents=[shared])
-    one.add_argument("--zone")
-    one.add_argument("--title")
     one = commands.add_parser("add", parents=[shared])
     one.add_argument("--summary", required=True)
-    one.add_argument("--body-file")
     one.add_argument("--again", action="store_true")
-    one.add_argument("--zone")
-    commands.add_parser("trim", parents=[shared])
+    one.add_argument("--model")
+    one.add_argument("--session")
     one = commands.add_parser("recent", parents=[shared])
     one.add_argument("--entries", type=int, default=3)
     one.add_argument("--lines", type=int, default=60)
     commands.add_parser("check", parents=[shared])
-    args = parser.parse_args(argv)
+    try:
+        args = parser.parse_args(argv)
+    except SystemExit as stop:
+        if stop.code:
+            say_next(NEXT[2])
+        raise
     for stream in (sys.stdout, sys.stderr):
         stream.reconfigure(encoding="utf-8", errors="replace")
     try:
-        # A harness that this kit edition lacks is refused before each command, before the page, the state file,
+        # A harness that this kit edition lacks is refused before each command, before the log, the state file,
         # the body or a session file is read. With no detected harness each command runs as before.
         edition_harness(detect_harness(args.harness, os.environ, herdr_agent()))
-        {"heading": command_heading, "init": command_init, "add": command_add, "trim": command_trim,
-         "recent": command_recent, "check": command_check}[args.command](args)
+        {"add": command_add, "recent": command_recent, "check": command_check}[args.command](args)
     except Stop as stop:
         print(f"page.py: {stop}", file=sys.stderr)
+        say_next(NEXT[stop.code])
         return stop.code
     except Exception as error:  # A fault of the script: one line and a fixed code, no trace.
         print(f"page.py: fault of the script: {type(error).__name__}: {error}", file=sys.stderr)
+        say_next(NEXT[1])
         return 1
     return 0
 

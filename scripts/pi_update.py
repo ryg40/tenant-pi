@@ -13,7 +13,6 @@ from pathlib import Path
 import re
 import shlex
 import shutil
-import signal
 import stat
 import subprocess
 import tempfile
@@ -24,7 +23,7 @@ from urllib.request import ProxyHandler, build_opener
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from scripts import pi_links
+from scripts import check, pi_links
 from scripts.validate import (Invalid, absolute, fail, hint_field, in_range, link_hint, load, manifest, npm_parts,
                               parse_range)
 
@@ -237,8 +236,7 @@ def execute(command, *, cwd, env, log, timeout=600, stderr_log=None):
                 try:
                     return process.wait(timeout=timeout)
                 except subprocess.TimeoutExpired:
-                    os.killpg(process.pid, signal.SIGKILL)
-                    process.wait()
+                    check.end_group(process, check.STOP_GRACE + 3)  # check.py needs time to end its suites.
                     output.write(b"\nstep_timeout\n")
                     return 124
         except OSError:

@@ -19,6 +19,7 @@ export type QuotaLevel = "normal" | "low" | "exhausted" | "unavailable";
 export interface QuotaWindow { name: string; percent?: number; amount?: string; level: QuotaLevel; resetsAt?: number; alert?: Alert }
 export interface QuotaAccount {
   label: string; short: string; state: StatusState; windows: QuotaWindow[]; alert?: Alert; /** `false`: configured, no login. Dim text, no alert. */ login?: false;
+  /** `true`: the saved login is past its expiry. Dim `login expired` after the last chips, no alert. */ expired?: true;
   /** The saved period end of this account and its state at `now`. Cached evidence, never a billing date. Never raises an alert. */
   period?: { endsAt: number; state: PeriodState };
   /** A short fact after the chips of a stacked row (the source of the OpenRouter money left). Never an alert. */
@@ -117,20 +118,22 @@ export function cwdLabel(cwd: string, startedIn: string, root?: string, home = p
   if (under(home)) return `cwd ~${cwd.slice(home!.length)}`;
   return `cwd ${cwd}`;
 }
+const allExpired = (s: LimitsSnapshot): boolean => s.accounts.length > 0 && s.accounts.every(a => a.expired === true && a.state !== "error");
 /**
  * Codex accounts, the Claude account, the Copilot account, the Google account, the Antigravity account and the OpenRouter account as one quota group in identity order.
- * The route belongs to Codex; staleness to whichever source is stale.
+ * The route belongs to Codex; staleness to whichever source with a non-expired row is stale.
  */
 export function combinedLimits(data: DashboardSnapshot, now: number): LimitsSnapshot | undefined {
   const codex = data.limits;
   const sources = [codex, data.anthropic, data.copilot, currentGoogle(data.google, now), data.antigravity, data.openrouter].filter((s): s is LimitsSnapshot => s !== undefined);
   if (sources.length < 2) return sources[0];
   const base = sources[0];
-  // A later stale source wins, so a stale Copilot or Claude reading marks the group.
-  const stale = sources.slice(1).reverse().find(s => freshness(s, now) === "stale") ?? base;
+  // A stale source with a non-expired row marks the group; an all-expired source never does.
+  const eligible = sources.filter(s => !allExpired(s));
+  const timing = [...eligible].reverse().find(s => freshness(s, now) === "stale") ?? eligible[0] ?? base;
   const rank = (s: StatusState) => ({ ok: 0, unknown: 1, warning: 2, error: 3 })[s];
   const state = sources.reduce<StatusState>((worst, s) => rank(s.state) > rank(worst) ? s.state : worst, base.state);
-  return { ...base, state, route: codex?.route ?? { state: "unknown" }, checkedAt: stale.checkedAt, staleAfter: stale.staleAfter,
+  return { ...base, state, route: codex?.route ?? { state: "unknown" }, checkedAt: timing.checkedAt, staleAfter: timing.staleAfter,
     accounts: sources.flatMap(s => s.accounts).sort((a, b) => a.order - b.order) };
 }
 /** A Codex account label is `Codex` or `Codex<N>`. The route and the Codex tail never go to another provider's row. */
@@ -167,6 +170,7 @@ export function quotaView(limits: LimitsSnapshot, now: number, timeZone?: string
     const endsAt = account.login === false ? undefined : account.period?.endsAt;
     const period = endsAt === undefined ? undefined : { endsAt, state: periodState(endsAt, account.period?.providerCheckedAt, now) };
     return { label: account.label, short, state: account.state, windows, alert, ...(account.login === false ? { login: false as const } : {}), ...(period ? { period } : {}),
+      ...(account.expired === true && !alert ? { expired: true as const } : {}),
       ...(account.note && account.login !== false ? { note: account.note } : {}) };
   });
   let route: QuotaView["route"];
@@ -174,7 +178,8 @@ export function quotaView(limits: LimitsSnapshot, now: number, timeZone?: string
     const alert: Alert = { key: "route:error", kind: "error", glyph: "✗", text: "route ✗", compact: "route ✗" };
     alerts.push(alert); route = { text: alert.text, kind: "error", alert };
   } else if (limits.route.selected) route = { text: `→ ${limits.route.selected}`, kind: "dim", selected: limits.route.selected };
-  return { ...(timeZone ? { timeZone } : {}), accounts, route, stale: freshness(limits, now) === "stale", alerts };
+  const stale = !(accounts.length > 0 && accounts.every(a => a.expired === true)) && freshness(limits, now) === "stale";
+  return { ...(timeZone ? { timeZone } : {}), accounts, route, stale, alerts };
 }
 const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
 function serviceGroup(s: IntegrationSnapshot, settings: Settings, now: number): Group[] {
@@ -237,7 +242,16 @@ export function memoryGroups(data: DashboardSnapshot, now: number): MemoryGroup[
     const glyph = status === "unavailable" || failed ? "✗" : status === "stale" || status === "warning" ? "⚠" : status === "connected" ? "✓" : "?";
     const counts = ov.pendingTokens !== undefined ? `pending ${tokens(ov.pendingTokens)}/${tokens(ov.threshold ?? 0)}`
       : ov.added !== undefined ? `synced ${ov.added}` : undefined;
-    rows.push({ key: `memory:ov:${status}:${failed}`, text: [`OpenViking ${glyph} ${status}`, activity(ov), counts].filter(Boolean).join(" · "),
+    const extraction = ov.extraction;
+    if (extraction && status !== "unavailable") {
+      // Lost memories come before the activity of this session. The server state stays in the full text.
+      const failing = extraction.kind === "failing", mark = failing ? "✗" : "⚠";
+      const words = failing ? "extraction failing" : extraction.kind === "waiting" ? `extraction ${extraction.paused ? "paused" : "waiting"}` : "extraction not checked";
+      const facts = failing ? [`${extraction.percent}% in 24h`, ...(extraction.streak > 1 ? [`${extraction.streak} in a row`] : [])]
+        : extraction.kind === "waiting" && extraction.archives ? [`${extraction.archives} archive${extraction.archives === 1 ? "" : "s"}`] : [];
+      rows.push({ key: `memory:ov:extraction:${extraction.kind}`, text: [`OpenViking ${mark} ${words}`, ...facts, status].join(" · "),
+        compact: [`OV ${mark} ${words}`, ...facts.slice(0, 1)].join(" · "), minimal: `OV ${mark} extraction`, glyph: mark, alert: true, kind: failing ? "error" : "warning" });
+    } else rows.push({ key: `memory:ov:${status}:${failed}`, text: [`OpenViking ${glyph} ${status}`, activity(ov), counts].filter(Boolean).join(" · "),
       compact: `OV ${glyph} ${status} · ${activity(ov)}`, minimal: `OV ${glyph} ${status}`, glyph, alert,
       kind: status === "unavailable" || failed ? "error" : stale || status === "warning" ? "warning" : "accent" });
   }

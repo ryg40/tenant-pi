@@ -2,8 +2,8 @@
 	// The theme menu, the text size and the Notifications switch of the Chatr header: the markup of _theme_controls
 	// (chat_front.py). The Chatr theme controller /static/chat-theme.js (in the head) keeps the themes and the text
 	// sizes as on the classic pages (keys chatr:theme and chatr:text-size): a tap writes the key and sends the window a
-	// storage event, and chat-theme.js applies the value and marks the buttons (aria-pressed, disabled). The push switch
-	// is the one of /static/chat-push.js (Inbox.svelte mounts it).
+	// storage event with the value, and chat-theme.js applies that value and marks the buttons (aria-pressed, disabled).
+	// The push switch is the one of /static/chat-push.js (Inbox.svelte mounts it).
 	import { onMount } from 'svelte';
 
 	let { includePush }: { includePush: boolean } = $props();
@@ -25,17 +25,18 @@
 	let menu: HTMLDivElement;
 	let toggle: HTMLButtonElement;
 
-	const write = (key: string, value: string | null) => {
+	const send = (key: string, newValue: string | undefined) =>
+		window.dispatchEvent(new StorageEvent('storage', { key, newValue }));
+	const write = (key: string, value: string) => {
 		try {
-			if (value === null) localStorage.removeItem(key);
-			else localStorage.setItem(key, value);
+			localStorage.setItem(key, value);
 		} catch {
-			// Storage unavailable: chat-theme.js keeps the value of the page.
+			// Storage unavailable: the choice holds for this page load only.
 		}
-		window.dispatchEvent(new StorageEvent('storage', { key }));
+		send(key, value);
 	};
 	const pickTheme = (choice: string) => {
-		write(THEME_KEY, choice === 'auto' ? null : choice);
+		write(THEME_KEY, choice);
 		if (native) menu.hidePopover();
 		else open = false;
 	};
@@ -46,8 +47,10 @@
 	};
 
 	onMount(() => {
-		// chat-theme.js marks the buttons of the page at a storage event with no key.
-		window.dispatchEvent(new StorageEvent('storage', { key: null }));
+		// chat-theme.js marks the new buttons at a storage event. The values are those of the page, not of the storage:
+		// a choice that the browser did not save also holds when this header mounts again.
+		send(THEME_KEY, document.documentElement.dataset.themeChoice);
+		send(SIZE_KEY, document.documentElement.dataset.textSize);
 		if (native && menu.hasAttribute('popover') && toggle.hasAttribute('popovertarget')) return;
 		native = false;
 		const onClick = (event: MouseEvent) => {

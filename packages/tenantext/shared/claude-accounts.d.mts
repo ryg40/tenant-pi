@@ -2,7 +2,7 @@ export type Slot = "1" | "2" | "3";
 export const SLOTS: readonly Slot[];
 export class AccountError extends Error {}
 export interface Login { oauth?: Record<string, unknown>; account?: Record<string, unknown> }
-export interface SlotSource { slot: Slot; active: boolean; configDir: string; renewable: boolean; accountKey?: string }
+export interface SlotSource { slot: Slot; active: boolean; configDir: string; accountKey?: string; keychain?: boolean }
 export interface Options { env?: NodeJS.ProcessEnv; home?: string; now?: number }
 export function accountsRoot(env?: NodeJS.ProcessEnv, home?: string): string;
 export function slotDir(root: string, slot: string): string;
@@ -27,6 +27,9 @@ export function use(slot: string, options?: Options): { slot: Slot; previous?: S
 export function login(slot: string, options?: Options & { claude?: string; run?: (...args: never[]) => { status: number | null; error?: Error } }): { slot: Slot; status: number };
 export interface SlotStatus { slot: Slot; active: boolean; login: boolean; plan?: string; token: "none" | "valid" | "expired"; expiresAt?: number; unshared: string[]; email?: string }
 export function status(options?: Options & { email?: boolean }): { store: boolean; stateActive?: Slot; liveSaved: boolean; slots: SlotStatus[]; recovery?: string };
-export const RENEW_PERIOD_MS: number;
-export function claimRenew(cacheDir: string, slot: string, now: number): boolean;
-export function renewSlot(configDir: string, options?: { env?: NodeJS.ProcessEnv; home?: string; claude?: string; timeoutMs?: number; killMs?: number }): Promise<boolean>;
+export function tokenExpired(oauth: unknown, now: number): boolean;
+export const DEFAULT_POLL_SECONDS: number;
+export const READING_GRACE_MS: number;
+export function readingLifetimeMs(pollMs: number): number;
+export function freshReading(at: unknown, now: number, pollMs: number): boolean;
+export function loginExpiredMark(oauth: unknown, readingAt: unknown, now: number, pollMs: number): boolean;

@@ -46,7 +46,7 @@ Read the record of the sessions inside the window.
 
 - The session folders under `.local/` of the main checkout: each `NOTES.md` and handoff file. Of the task, result and review files, read for each ticket only the last result and the last review: the verdict and the items still open. Count the earlier rounds; do not read them. Give the goal, the mode, the branch, the state at the end, and the open questions to the owner.
 - The decisions and orders of the owner. Mark each one that changes the deliverable of a map or ticket.
-- The log page `DUMMIES` of the project through the `okknow` command, when the command exists.
+- The session log `.local/DUMMIES.md` of the main checkout, when it exists.
 - The memory of the project through the OpenViking tools of the session, when they exist: the decisions and the preferences of the owner for the maps in scope.
 - The panes that run now, when Herdr runs: `panes.py` of the herdr skill.
 - Not tracked, for this scout: each piece of work that a session did or started with no issue named in its notes.

@@ -1,0 +1,10 @@
+[Unit]
+Description=2 minutes after the last export ended: the files with the state of the spaces, the queue and the quotas
+
+[Timer]
+OnStartupSec=1min
+OnUnitInactiveSec=2min
+AccuracySec=10s
+
+[Install]
+WantedBy=timers.target

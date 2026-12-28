@@ -45,12 +45,15 @@ def herdr(*args, timeout=HERDR_TIMEOUT):
 # The backend: Herdr 1 (`herdr`) or herdr-core (`herdr-core`, with the Herdr app `herdr-app`).
 # See the `backend` entry of contract.json.
 # ---------------------------------------------------------------------------
-def _run_json(argv, timeout):
-    """Run a CLI with no shell and no stdin. Return (exit_code, parsed_json_or_None, raw_text); 127 when it is missing."""
+def _run_json(argv, timeout, not_started=127):
+    """Run a CLI with no shell and no stdin. Return (exit_code, parsed_json_or_None, raw_text); 127 when it is missing.
+
+    `not_started` is the exit code for a program that certainly did not start (see hc)."""
     try:
         p = subprocess.run(argv, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=timeout)
-    except OSError:  # missing, not executable, or a broken file (for example ENOEXEC): the candidate fails
-        return 127, None, f"{os.path.basename(argv[0])} not found"
+    except OSError as exc:  # missing, not executable, or a broken file (for example ENOEXEC): the candidate fails
+        # Only a failed exec names the file; an OSError of a read or a wait after the start has no filename.
+        return not_started if exc.filename else 127, None, f"{os.path.basename(argv[0])} not found"
     except subprocess.TimeoutExpired:
         return 124, None, f"{os.path.basename(argv[0])} call exceeded the local timeout"
     raw = (p.stdout or "").strip() or (p.stderr or "").strip()
@@ -71,17 +74,19 @@ def hc_command(path=None):
     return shutil.which("herdr-core", path=path) or shutil.which("hc", path=path)
 
 
-def hc(*args, timeout=30):
+def hc(*args, timeout=30, not_started=127):
     """Run the herdr-core CLI (`herdr-core`, else `hc`) with no stdin, the only helper for it.
 
     Return (exit_code, parsed_json_or_None, raw_text). 127: the CLI is missing or cannot run. 124: the call
     passed `timeout` seconds. Each call has a finite timeout (default 30 s). The JSON is the first of stdout,
-    stderr that starts with "{" or "["; a caller checks exit_code before it trusts the data.
+    stderr that starts with "{" or "["; a caller checks exit_code before it trusts the data. 127 also stands for an
+    OSError after the CLI started: a caller that must tell the two apart gives another value for `not_started`, the
+    code for a CLI that certainly did not start.
     """
     cmd = hc_command()
     if not cmd:
-        return 127, None, "herdr-core not found in PATH"
-    return _run_json([cmd, *args], timeout)
+        return not_started, None, "herdr-core not found in PATH"
+    return _run_json([cmd, *args], timeout, not_started)
 
 
 def app(*args, timeout=30):
@@ -130,8 +135,8 @@ def descends_from(root, pid=None):
     return False
 
 
-def _core_candidate(terminal):
-    """(ok, why, record) for the herdr-core terminal `terminal`."""
+def _core_candidate(terminal, pid=None):
+    """(ok, why, record) for the herdr-core terminal `terminal`. `pid`: see detect_backend."""
     if terminal.startswith("-"):
         return False, "HC_TERMINAL_ID is not a terminal address", None
     code, data, raw = hc("get", terminal, "--json", timeout=15)
@@ -141,12 +146,20 @@ def _core_candidate(terminal):
         return False, f"herdr-core get failed (exit {code})", None
     if data.get("state") != "live":
         return False, "the terminal is not live", None
-    if not descends_from(data.get("pid")):
+    if not descends_from(data.get("pid"), pid):
         return False, "this process does not descend from the terminal", None
     return True, "valid", data
 
 
-def _herdr1_candidate():
+def herdr1_processes(pane):
+    """(the `process_info` of a Herdr 1 pane, "") or ({}, why)."""
+    code, data, raw = _run_json(["herdr", "pane", "process-info", "--pane", pane], 15)
+    if code != 0 or not isinstance(data, dict) or error_code(data):
+        return {}, error_code(data) or f"exit {code}"
+    return (data.get("result") or {}).get("process_info") or {}, ""
+
+
+def _herdr1_candidate(pid=None):
     """(ok, why, shell_pid) for the Herdr 1 pane of HERDR_PANE_ID."""
     if os.environ.get("HERDR_ENV") != "1":
         return False, "HERDR_ENV is not 1", None
@@ -155,18 +168,19 @@ def _herdr1_candidate():
         return False, "HERDR_PANE_ID is not set", None
     if not shutil.which("herdr"):
         return False, "no herdr command", None
-    code, data, raw = _run_json(["herdr", "pane", "process-info", "--pane", pane], 15)
-    if code != 0 or not isinstance(data, dict) or error_code(data):
-        return False, f"pane {pane} is not live ({error_code(data) or f'exit {code}'})", None
-    info = (data.get("result") or {}).get("process_info") or {}
+    info, why = herdr1_processes(pane)
+    if why:
+        return False, f"pane {pane} is not live ({why})", None
     shell_pid = info.get("shell_pid")
-    if not descends_from(shell_pid):
+    if not descends_from(shell_pid, pid):
         return False, f"this process does not descend from the shell of pane {pane}", None
     return True, "valid", shell_pid
 
 
-def detect_backend():
+def detect_backend(pid=None):
     """Select the backend before any terminal action.
+
+    `pid` stands for this process in the proof of the terminal: the agent whose hook started a script that outlives it.
 
     Return a dict: "backend" is "herdr1", "core" or None (refuse), "line" names each candidate and its result.
     A "core" result also has "terminal" (the address), "space" and "tab" (the labels herdr.space and herdr.tab),
@@ -178,8 +192,8 @@ def detect_backend():
         return {"backend": "herdr1", "line": "herdr1: no HC_TERMINAL_ID"}
     # The Herdr 1 lookup first (up to 15 seconds): the record of the core terminal is then the last read of the
     # selection, and a handoff check that uses it sees a retirement during that lookup.
-    h1_ok, h1_why, shell_pid = _herdr1_candidate()
-    core_ok, core_why, record = _core_candidate(terminal)
+    h1_ok, h1_why, shell_pid = _herdr1_candidate(pid)
+    core_ok, core_why, record = _core_candidate(terminal, pid)
     line = f"core (terminal {terminal}): {core_why}; herdr1: {h1_why}"
     if core_ok and h1_ok:
         # Both roots are ancestors of this process, so one contains the other: the nearer (inner) root wins.
@@ -263,7 +277,7 @@ def core_project(terminal):
     return where or os.path.basename(terminal.get("cwd") or "") or "ws"
 
 
-def core_record(terminal):
+def core_record(terminal, opener=None):
     """The record of the skill for a herdr-core terminal, or None when there is no valid one.
 
     A wiped or copied core state gives old addresses to new terminals, so a record counts only when spawn.py or
@@ -275,7 +289,7 @@ def core_record(terminal):
     address = terminal.get("address")
     if not core_local(address):
         return None
-    record = read_record(address)
+    record = read_record(address, opener)
     if not isinstance(record, dict) or record.get("backend") != "herdr-core":
         return None
     return record if _same_core_generation(terminal, record) else None
@@ -562,11 +576,67 @@ def claude_session_id(path):
 
 
 def core_screen(address, lines=60, *, strict=False):
-    """The screen and the last `lines` lines of history of a herdr-core terminal, as text (`hc read`)."""
-    code, data, raw = hc("read", address, "--lines", str(lines), timeout=20)
-    if strict and (code != 0 or core_error_kind(data)):
+    """The screen and the last `lines` lines of history of a herdr-core terminal, as text (`hc read`).
+
+    The text comes from the JSON answer. The plain output of `hc read` can end with a line of hc itself (`[hc] only its
+    screen: ...`, `[hc] incomplete: ...`), and a check of the end of the screen then sees that line and not the pane.
+    """
+    return _core_screen(address, lines, strict)[0]
+
+
+def core_screen_shown(address, lines=60):
+    """core_screen for a reader: a last line of its own says when the screen is incomplete, with the reason of the core.
+
+    Not for a check of the end of a screen: that takes core_screen."""
+    text, why = _core_screen(address, lines, False)
+    return f"{text}\n[incomplete screen: {why}]" if why else text
+
+
+def _core_screen(address, lines, strict):
+    """(text, why it is incomplete or None) of core_screen."""
+    code, data, raw = hc("read", address, "--lines", str(lines), "--json", timeout=20)
+    text = data.get("text") if code == 0 and isinstance(data, dict) else None
+    if isinstance(text, str):
+        why = data.get("why") or (data.get("complete") is False and "older output may be missing")
+        return text.strip(), why or None
+    if strict:
         raise OSError(f"screen read failed for {address}")
-    return raw if code == 0 else f"(hc read {address} failed: {raw[:300]})"
+    return f"(hc read {address} failed: {raw[:300]})", None
+
+
+INPUT_RULE_MIN = 10  # `─` characters of a rule of an input box
+
+# The last line of an open panel of Claude Code, for example `enter to confirm · esc to cancel`. The panel takes the keys
+# while the box below it looks empty, and herdr-core reports `done`. The same pattern is in packages/commandr/orders.mjs
+# and in the owner popup.
+PANEL_KEYS = re.compile(r"· esc to (?!interrupt\b)[a-z ]+$", re.IGNORECASE)
+
+
+def is_input_rule(line):
+    """True for a rule of an input box: a line that starts and ends with `─` (a Pi rule can hold `↑ 3 more`)."""
+    s = line.strip()
+    return s[:1] == "─" and s[-1:] == "─" and s.count("─") >= INPUT_RULE_MIN
+
+
+def panel_in(screen):
+    """True when `screen` of a Claude Code terminal shows an open panel: PANEL_KEYS directly above the input box, below
+    it, or at the end of a screen with no box. Only for Claude Code: a reply of another program can end like that."""
+    lines = [line.rstrip() for line in screen.split("\n")]
+    rules = [i for i, line in enumerate(lines) if is_input_rule(line)]
+    top, bottom = rules[-2:] if len(rules) > 1 else (len(lines), len(lines))
+    above = next((line for line in reversed(lines[:top]) if line), "")
+    return any(PANEL_KEYS.search(line) for line in (above, *lines[bottom + 1:]))
+
+
+def panel_open(address, *, timeout=10):
+    """The check directly before a send to a Claude Code terminal of herdr-core: True when its screen
+    shows an open panel (panel_in).
+
+    The Enter of a send would choose an answer of that panel. False also when the screen cannot be read. The read takes
+    no history, so herdr-core does not scroll the terminal."""
+    code, data, _ = hc("read", address, "--json", timeout=timeout)
+    text = data.get("text") if code == 0 and isinstance(data, dict) else None
+    return isinstance(text, str) and panel_in(text)
 
 
 def error_code(data):
@@ -581,6 +651,68 @@ def agent_info(target, timeout=HERDR_TIMEOUT):
     if code != 0 or error_code(data) or not data:
         return None
     return data.get("result", {}).get("agent")
+
+
+# The names of a harness program in Herdr 1: the names that Herdr 0.9.5 itself takes for the agent (its lookup_agent).
+HERDR1_PROGRAMS = {"claude": ("claude", "claude-code"), "agy": ("agy", "antigravity", "antigravity-cli")}
+SCRIPT_RUNTIMES = ("node", "bun")
+# The options of node and bun before the script that take the next word as their value.
+RUNTIME_VALUE_OPTIONS = ("-r", "--require", "--import", "--loader", "--experimental-loader", "--inspect-port")
+PI_CLI = re.compile(r"/node_modules/@earendil-works/pi-coding-agent/dist/(?:bundle/)?cli\.js$")
+
+
+def program_name(path):
+    return re.sub(r"\.(?:[cm]?js|exe)$", "", os.path.basename(path).lstrip("-").lower())
+
+
+def runtime_script(argv):
+    """The script that the node or bun command line `argv` runs, or "" (none, or code on the command line)."""
+    words = iter(argv[1:])
+    for word in words:
+        if word == "--":
+            return next(words, "")
+        if not word.startswith("-"):
+            return word
+        if re.match(r"-[ep]|--(?:eval|print)(?:=|$)", word):
+            return ""
+        if word in RUNTIME_VALUE_OPTIONS:
+            next(words, None)
+    return ""
+
+
+def harness_program(process, harness):
+    """"native" when the Herdr 1 process `process` is a program of `harness`, "script" when node or bun runs it, else "".
+
+    The command line decides. The process name alone is no proof: Linux names a script after its file, so a launcher
+    script `pi` that starts Pi as its child also has the name `pi`, with the script as argument of its shell."""
+    argv, names = process.get("argv") or [], HERDR1_PROGRAMS.get(harness, (harness,))
+    program = program_name(argv[0]) if argv else ""
+    if program in SCRIPT_RUNTIMES:
+        script = runtime_script(argv)
+        return "script" if program_name(script) in names or harness == "pi" and PI_CLI.search(script) else ""
+    if program in names:
+        return "native"
+    named = program and process.get("name") in names and not any(program_name(word) in names for word in argv[1:3])
+    return "native" if named else ""
+
+
+def with_agent_pid(info, running=True):
+    """The Herdr 1 agent record `info` with `pid` and `start` (process_start) of its harness process, or None for both.
+
+    `herdr agent get` (0.9.5) gives no process. The harness is the one program of its kind (harness_program) in the
+    foreground process group of the pane, also below a launcher that stays. A program of the same name below a native
+    harness belongs to that harness, for example its MCP server. None when no process or more than one is left, and when
+    the process is stopped or gone: a caller must refuse then. `running` False: a stopped process counts too."""
+    processes, _ = herdr1_processes(info["pane_id"])
+    harness = CORE_APP_HARNESS.get(info.get("agent"), info.get("agent"))
+    found = {process["pid"]: kind for process in processes.get("foreground_processes") or []
+             if (kind := harness and harness_program(process, harness))}
+    if len(found) > 1:
+        native = [pid for pid, kind in found.items() if kind == "native"]
+        found = [pid for pid in found if not any(root != pid and descends_from(root, pid) for root in native)]
+    pid = next(iter(found)) if len(found) == 1 else None
+    start = process_start(pid, running=running) if pid else None
+    return dict(info, pid=pid if start else None, start=start)
 
 
 def session_file(info):
@@ -804,20 +936,18 @@ def agy_brain_dir():
 
 
 def _agy_rows(path, start_line=0):
-    """The JSON objects of an agy transcript after start_line, with their 0-based line numbers."""
-    try:
-        with open(path, encoding="utf-8", errors="replace") as f:
-            for n, line in enumerate(f):
-                if n < start_line:
-                    continue
-                try:
-                    d = json.loads(line)
-                except json.JSONDecodeError:
-                    continue
-                if isinstance(d, dict):
-                    yield n, d
-    except OSError:
-        return
+    """The JSON objects of an agy transcript after start_line, with their 0-based line numbers. A read error goes to
+    the caller: find_agy_transcript and agy_texts then give None, and ask.py reads again."""
+    with open(path, encoding="utf-8", errors="replace") as f:
+        for n, line in enumerate(f):
+            if n < start_line:
+                continue
+            try:
+                d = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if isinstance(d, dict):
+                yield n, d
 
 
 def _agy_epoch(d):
@@ -1006,36 +1136,44 @@ def pi_disk_session(info, prompt=None, since=None):
     return find_pi_session(_pane_cwds(info), since, prompt)
 
 
-def pi_turn_done(path, start_line=0):
-    """The final reply of the turn in a Pi session file after start_line, or "" while the turn works.
+def transcript_rows(path):
+    """One read of a transcript: the entry of each line, None for a line that is no JSON object. The line numbers of the
+    readers are the indexes. A decision about a text and the text itself come from the same read.
+    None after a read error: a part of the file never counts as the whole one. A file that does not exist has no rows."""
+    rows = []
+    try:
+        with open(path, encoding="utf-8", errors="replace") as f:
+            for line in f:
+                try:
+                    d = json.loads(line)
+                except json.JSONDecodeError:
+                    d = None
+                rows.append(d if isinstance(d, dict) else None)
+    except FileNotFoundError:
+        return []
+    except OSError:
+        return None
+    return rows
+
+
+def pi_turn_done(rows, start_line=0):
+    """True when the turn after start_line in the rows of a Pi session file ended with a final reply.
 
     The last message, compaction or custom_message entry must be a final reply: an assistant message with
     text that calls no tool and did not fail (stopReason is not toolUse, error or aborted). Pi retries after a
     failed attempt. A custom_message can start a new turn. Pi writes other entries (such as state-only custom
-    ones) after the reply; they do not count. The text is the one that assistant_texts gives for the message.
+    ones) after the reply; they do not count. The reply is then the last one of reply_texts.
     """
-    last = None
-    try:
-        with open(path, encoding="utf-8", errors="replace") as f:
-            for n, line in enumerate(f):
-                if n < start_line:
-                    continue
-                try:
-                    d = json.loads(line)
-                except json.JSONDecodeError:
-                    continue
-                if isinstance(d, dict) and d.get("type") in ("message", "compaction", "custom_message"):
-                    last = d
-    except OSError:
-        return ""
-    msg = (last or {}).get("message") if (last or {}).get("type") == "message" else None
+    last = next((d for d in reversed(rows[start_line:])
+                 if d and d.get("type") in ("message", "compaction", "custom_message")), {})
+    msg = last.get("message") if last.get("type") == "message" else None
     if (not isinstance(msg, dict) or msg.get("role") != "assistant"
             or msg.get("stopReason") in ("toolUse", "error", "aborted")):
-        return ""
+        return False
     content = msg.get("content")
     if isinstance(content, list) and any(isinstance(p, dict) and p.get("type") == "toolCall" for p in content):
-        return ""
-    return _message_text(content)
+        return False
+    return bool(_message_text(content))
 
 
 def _message_text(content):
@@ -1046,37 +1184,32 @@ def _message_text(content):
                      if isinstance(p, dict) and p.get("type") == "text").strip()
 
 
-def assistant_texts(path, start_line=0):
-    """Return assistant text messages found after start_line (0-based line count)."""
+def reply_texts(rows, start_line=0):
+    """[(line, text)] of the assistant messages with text from start_line on (0-based)."""
     out = []
-    try:
-        with open(path, encoding="utf-8", errors="replace") as f:
-            for n, line in enumerate(f):
-                if n < start_line:
-                    continue
-                try:
-                    d = json.loads(line)
-                except json.JSONDecodeError:
-                    continue
-                msg = d.get("message")
-                if not isinstance(msg, dict) or msg.get("role") != "assistant":
-                    continue
-                if d.get("isSidechain"):
-                    continue
-                text = _message_text(msg.get("content"))
-                if text:
-                    out.append(text)
-    except OSError:
-        pass
+    for n, d in enumerate(rows[start_line:], start_line):
+        msg = d.get("message") if d and not d.get("isSidechain") else None
+        text = _message_text(msg.get("content")) if isinstance(msg, dict) and msg.get("role") == "assistant" else ""
+        if text:
+            out.append((n, text))
     return out
 
 
+def assistant_texts(path):
+    """The assistant text messages of a transcript, or None after a read error."""
+    rows = transcript_rows(path)
+    return None if rows is None else [text for _, text in reply_texts(rows)]
+
+
 def line_count(path):
+    """The lines of a transcript: 0 when the file does not exist, None after a read error."""
     try:
         with open(path, "rb") as f:
             return sum(1 for _ in f)
-    except OSError:
+    except FileNotFoundError:
         return 0
+    except OSError:
+        return None
 
 
 def screen_tail(target, lines=60, timeout=HERDR_TIMEOUT):
@@ -1155,9 +1288,10 @@ def record_path(pane_id):
     return os.path.join(STATE_DIR, "panes", pane_id.replace(":", "_").replace("/", "_") + ".json")
 
 
-def read_record(pane_id):
+def read_record(pane_id, opener=None):
     try:
-        return json.load(open(record_path(pane_id)))
+        with open(record_path(pane_id), opener=opener) as f:
+            return json.load(f)
     except (OSError, ValueError):  # ValueError: bad JSON or bytes that are not UTF-8
         return None
 
@@ -1342,14 +1476,15 @@ def ledger_path(space):
     return os.path.join(ledger_dir(space), "tasks.json")
 
 
-def ledger_read(space):
+def ledger_read(space, *, tolerate_bad_tasks=False, opener=os.open):
     """The ledger of `space`: {"version", "space", "tasks": {key: task}}. Empty when there is no file.
 
     Raise LedgerError for a file that is not private, not JSON or of another space: no caller writes over it.
+    A task that is no object also raises it, except with `tolerate_bad_tasks`: that caller only reads, and names the task.
     """
     path = ledger_path(space)
     try:
-        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+        fd = opener(path, os.O_RDONLY | os.O_NOFOLLOW)
     except FileNotFoundError:
         return {"version": LEDGER_VERSION, "space": space, "tasks": {}}
     except OSError as exc:
@@ -1368,7 +1503,7 @@ def ledger_read(space):
         raise LedgerError(f"the ledger {path} has the version {data.get('version')!r}; this script reads version "
                           f"{LEDGER_VERSION} only")
     bad = [key for key, task in data["tasks"].items() if not isinstance(task, dict)]
-    if bad:
+    if bad and not tolerate_bad_tasks:
         raise LedgerError(f"the ledger {path} has a task row that is not an object: {bad[0]!r}")
     return data
 
@@ -1496,10 +1631,10 @@ def duty_open(data, name):
     return row
 
 
-def duty_writer(me, space):
+def duty_writer(me, space, opener=None):
     """None when the terminal `me` (an `hc get` record with its address) is a coordinator of `space`, else the cause.
     The handoff guard is a separate check: before the lock and again under it."""
-    record = core_record(me) or {}
+    record = core_record(me, opener) or {}
     if (is_retired(me) or task_role_terminal(me) or record.get("role") != "coordinator"
             or record.get("workspace_id") != space or (me.get("labels") or {}).get("herdr.space") != space):
         return (f"only a live coordinator of the space {space} writes a duty, and {me.get('address')} holds no such "
@@ -1605,8 +1740,9 @@ def new_task_key():
     return uuid.uuid4().hex[:16]
 
 
-def _mac_process(pid):
-    """Parent PID and start time on macOS. ps lstart loses fractions of a second and can miss PID reuse."""
+def _mac_process(pid, running=False):
+    """Parent PID and start time on macOS. ps lstart loses fractions of a second and can miss PID reuse.
+    `running`: None also for a stopped process."""
     if type(pid) is not int or not 1 < pid <= 2**31 - 1:
         return None
     import ctypes
@@ -1622,22 +1758,24 @@ def _mac_process(pid):
     except (OSError, AttributeError):
         return None
     fields = layout.unpack(buf.raw)
-    if fields[3] != pid or fields[1] == 5 or not fields[-2]:  # pbi_pid, pbi_status (SZOMB), start seconds
+    # pbi_pid, pbi_status (4 SSTOP, 5 SZOMB), start seconds
+    if fields[3] != pid or fields[1] == 5 or (running and fields[1] == 4) or not fields[-2]:
         return None
     return fields[4], f"{fields[-2]}.{fields[-1]:06d}"
 
 
-def process_start(pid):
-    """The process start (Linux ticks or macOS timestamp), or None for an unreadable or ended process."""
+def process_start(pid, running=False):
+    """The process start (Linux ticks or macOS timestamp), or None for an unreadable or ended process.
+    `running`: None also for a stopped process (SIGSTOP, Ctrl+Z, a debugger)."""
     if sys.platform == "darwin":
-        info = _mac_process(pid)
+        info = _mac_process(pid, running=True) if running else _mac_process(pid)
         return info[1] if info else None
     try:
         with open(f"/proc/{pid}/stat", encoding="utf-8", errors="replace") as f:
             fields = f.read().rsplit(")", 1)[1].split()
     except (OSError, IndexError):
         return None
-    if not fields or fields[0] == "Z" or len(fields) < 20:
+    if not fields or fields[0] == "Z" or (running and fields[0] in ("T", "t")) or len(fields) < 20:
         return None
     return fields[19]
 
@@ -1872,6 +2010,25 @@ def task_send_state(output):
         if line.startswith(CONTRACT["ask"]["blocked_line_prefix"]):
             return "blocked"
     return None
+
+
+def no_reply_line(output):
+    """The marker line of ask.py that says why its output (exit 0) holds the screen and no reply, else None."""
+    lines = tuple(CONTRACT["ask"][name] for name in ("no_new_reply_line", "no_transcript_line",
+                                                     "unreadable_transcript_line"))
+    for line in output.splitlines():
+        if line in ("--- reply ---", "--- screen tail ---"):  # the text below can quote any line
+            return None
+        if marker := next((marker for marker in lines if line.startswith(marker)), None):
+            return marker
+    return None
+
+
+def card_seconds(screen):
+    """The seconds until the permission card at the end of the screen ends by itself (contract.json,
+    watch.self_ending_card), or None without such a card."""
+    found = re.search(CONTRACT["watch"]["self_ending_card"]["box"], screen or "", re.MULTILINE)
+    return int(found[1] or 0) * 60 + int(found[2]) if found else None
 
 
 TASK_CAUSES = {

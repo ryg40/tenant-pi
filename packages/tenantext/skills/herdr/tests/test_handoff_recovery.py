@@ -174,14 +174,14 @@ class Recovery(unittest.TestCase):
             platform = mock.patch.object(common.sys, "platform", native)
             platform.start()
             self.addCleanup(platform.stop)
-            attempts, marker = handoff.attempts, Path(common.retired_path("t1"))
+            attempts, marker, me = handoff.attempts, Path(common.retired_path("t1")), common.this_process()
 
             def removal_named(mode):
                 """Does the report of a Herdr 1 driver that stopped between the marker and the record unlink name the
                 removal of the marker?"""
                 fixture.coordinator_record("t1")
-                data = attempts.begin(case.file, "herdr1", "sp1", "t1", dict(pid=1234, agent="claude"), "claude", None,
-                                      time.time())
+                data = attempts.begin(case.file, "herdr1", "sp1", "t1", dict(pid=me["pid"], start=me["start"], agent="claude"),
+                                      "claude", None, time.time())
                 driver = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
                 self.addCleanup(lambda: driver.poll() is None and (driver.kill(), driver.wait()))
                 identity = dict(common.this_process(), pid=driver.pid, start=common.process_start(driver.pid))
@@ -216,14 +216,42 @@ class Recovery(unittest.TestCase):
                         end()
                     return None
 
-                agent = lambda pane: dict(pane_id=pane, pid=1234, agent="claude")
-                with mock.patch.multiple(attempts, observe=observe, herdr_agent=agent):
+                with mock.patch.object(attempts, "observe", observe), \
+                        mock.patch.object(common, "_run_json", fixture.herdr1_cli({"t1": me["pid"]})):
                     report = attempts.report(attempts.read_attempt(case.file, data["attempt"]))
                 return str(marker) in report["next"]
 
             modes = ("ended", "commits while the report reads", "another host name", "a damaged boot, the driver runs",
                      "a numeric start, the driver runs", "a padded start, the driver runs")
             self.assertEqual([removal_named(mode) for mode in modes], [True, False, False, False, False, False])
+
+    def test_the_harness_process_of_a_herdr1_pane_is_the_one_verified_program(self):
+        me, child = os.getpid(), subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+        self.addCleanup(lambda: (child.kill(), child.wait()))
+
+        def found(agent, *processes):
+            info = dict(foreground_process_group_id=me, foreground_processes=[
+                dict(pid=pid, name=name, argv=argv) for pid, name, argv in processes])
+            with mock.patch.object(common, "herdr1_processes", lambda pane: (info, "")):
+                return common.with_agent_pid(dict(pane_id="w:p", agent=agent))
+
+        native, helper = (me, "claude", ["/bin/claude"]), (child.pid, "claude", ["/bin/claude", "mcp"])
+        for case, agent, processes, pid in (
+                ("native", "claude", [native], me),
+                ("its MCP server", "claude", [helper, native], me),
+                ("a launcher script that stays", "pi", [(me, "pi", ["/bin/sh", "/opt/bin/pi"]), (child.pid, "pi", ["pi"])], child.pid),
+                ("Node", "pi", [(me, "MainThread", ["node", "--import", "x", "/opt/bin/pi"])], me),
+                ("the agy alias", "agy", [(me, "antigravity-cli", ["/opt/antigravity-cli"])], me),
+                ("another program", "pi", [(me, "node", ["node", "/srv/mcp.mjs", "pi"])], None),
+                ("a launcher script alone", "pi", [(me, "pi", ["/bin/bash", "-e", "/opt/bin/pi"])], None),
+                ("two", "pi", [(me, "node", ["node", "/opt/bin/pi"]), (child.pid, "pi", ["pi"])], None)):
+            with self.subTest(case=case):
+                self.assertEqual(found(agent, *processes)["pid"], pid)
+        with self.subTest(case="stopped"):
+            self.assertEqual(found("claude", helper)["pid"], child.pid)
+            child.send_signal(signal.SIGSTOP)
+            os.waitpid(child.pid, os.WUNTRACED)
+            self.assertIsNone(found("claude", helper)["pid"])
 
     def test_launch_keeps_success_when_a_helper_holds_stdout(self):
         with tempfile.TemporaryDirectory() as folder:

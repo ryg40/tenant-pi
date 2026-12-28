@@ -27,9 +27,9 @@ def edition_harnesses(here=None):
 EDITION_HARNESSES = edition_harnesses()
 
 
-def harness_options(*extra):
+def harness_options():
     """The options that name a harness of this edition, for a message: `--harness pi, --harness claude or ...`."""
-    words = [f"--harness {one}" for one in ("pi", "claude", "agy") if one in EDITION_HARNESSES] + list(extra)
+    words = [f"--harness {one}" for one in ("pi", "claude", "agy") if one in EDITION_HARNESSES]
     return ", ".join(words[:-1]) + " or " + words[-1] if len(words) > 1 else words[0]
 
 
@@ -41,7 +41,7 @@ def edition_harness(harness):
     return harness
 # The agent names of a Herdr record for each harness. herdr-core names an agy pane `antigravity`.
 HERDR_NAMES = {"claude": "claude", "pi": "pi", "agy": "agy", "antigravity": "agy"}
-# The two forms of the report, the default first. `REPORT.md` gives the compact form, `DETAILED.md` the detailed form.
+# The two forms of the report, the default first. `COMPACT.md` gives the compact form, `DETAILED.md` the detailed form.
 FORMATS = ("compact", "detailed")
 
 
@@ -78,37 +78,57 @@ def state_path(env=None):
     return os.path.join(config_dir(env), "state.json")
 
 
-def local_log_path(project, page="DUMMIES", env=None):
-    """The local log file of a project on a host with no okknow command: `dummies-skill/logs/<project>/<page>.md`.
-
-    It is in the config directory of the user and not in a repository. Each harness of the user shares it.
-    """
-    return os.path.join(config_dir(env), "logs", project, page.rsplit("/", 1)[-1] + ".md")
+# The log of a repository, from the root of its main checkout.
+LOG_IN_REPOSITORY = ".local/DUMMIES.md"
 
 
-def project_slug(cwd=None):
-    """The name of the directory of the repository, of the main checkout for a worktree, as a slug.
+def local_log_path(project, env=None):
+    """The log file of a project outside a Git repository. It is in the config directory of the user."""
+    return os.path.join(config_dir(env), "logs", project, "DUMMIES.md")
 
-    None when the directory is not in a Git repository: the name of such a directory is no project.
-    """
-    name = os.path.basename(os.path.abspath(cwd or os.getcwd()))
+
+def git(*arguments, cwd=None):
+    """The finished Git command, or None when it did not run. The directory names the repository, no GIT_* variable."""
+    env = {key: value for key, value in os.environ.items()
+           if key not in ("GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE", "GIT_PREFIX")}
     try:
-        done = subprocess.run(["git", "rev-parse", "--git-common-dir"], cwd=cwd, capture_output=True, text=True, timeout=10)
-        if done.returncode != 0:
-            return None
-        common = os.path.abspath(os.path.join(cwd or os.getcwd(), done.stdout.strip()))
-        if os.path.basename(common) == ".git":
-            name = os.path.basename(os.path.dirname(common))
-        else:
-            top = subprocess.run(["git", "rev-parse", "--show-toplevel"], cwd=cwd, capture_output=True, text=True, timeout=10)
-            name = os.path.basename(top.stdout.strip()) or name
+        return subprocess.run(["git", *arguments], cwd=cwd, env=env, capture_output=True, encoding="utf-8",
+                              errors="surrogateescape", timeout=30)
     except (OSError, subprocess.SubprocessError):
         return None
+
+
+def main_checkout():
+    """(root of the main checkout, shared Git directory) of the current directory, also from a worktree.
+
+    None outside a Git repository, and for a bare repository: it has no main checkout. In a linked worktree of a
+    repository with its Git directory at another place, only the main checkout knows where it is: exit 2."""
+    def answer(*arguments):
+        done = git(*arguments)
+        return done.stdout.removesuffix("\n") if done is not None and done.returncode == 0 else None
+
+    common = answer("rev-parse", "--path-format=absolute", "--git-common-dir")
+    if not common or answer("--git-dir", common, "rev-parse", "--is-bare-repository") != "false":
+        return None
+    if answer("rev-parse", "--path-format=absolute", "--git-dir") == common:
+        root = answer("rev-parse", "--show-toplevel")  # no answer inside the Git directory
+        if root:
+            return root, common
+    named = answer("--git-dir", common, "config", "core.worktree")  # a submodule has it
+    if named:
+        return os.path.normpath(os.path.join(common, named)), common
+    if os.path.basename(common) == ".git":
+        return os.path.dirname(common), common
+    raise Stop(2, "Git does not name the main checkout of this worktree, because the Git directory of the repository is "
+                  "at another place. Run the command in the main checkout.")
+
+
+def slug(name):
     return re.sub(r"[^a-z0-9_-]+", "-", name.lower()).strip("-") or "project"
 
 
 def log_state(env=None):
-    """`on` or `off`: the shared page log switch of `state.py log`. No file, a link or a file that is not valid
+    """`on` or `off`: the shared log switch of `state.py log`. No file, a link or a file that is not valid
     keeps the default, on."""
     path = state_path(env)
     try:
@@ -121,15 +141,19 @@ def log_state(env=None):
     return "off" if isinstance(data, dict) and data.get("log") == "off" else "on"
 
 
-def write_text(path, text, follow=True, mode=None):
+def write_text(path, text, follow=True, mode=None, temporary_directory=None, check=None):
     """Write a file through a temporary file in the same directory, with each line end as the text has it.
 
     A link stays a link: its target is written. With `follow` false the path itself is replaced. A `mode`
     sets the mode of the file; else a file keeps its mode, and a new file gets the mode of the umask.
+    The temporary file goes to `temporary_directory` when that is on the same file system.
+    `check` runs directly before the replacement. When it raises an error, the file stays as it is.
     """
     path = os.path.realpath(path) if follow else path
     directory = os.path.dirname(path)
     os.makedirs(directory, exist_ok=True)
+    if temporary_directory and os.stat(temporary_directory).st_dev == os.stat(directory).st_dev:
+        directory = temporary_directory
     handle, temporary = tempfile.mkstemp(dir=directory, prefix=".dummies-")
     try:
         with os.fdopen(handle, "w", encoding="utf-8", newline="") as out:
@@ -142,8 +166,10 @@ def write_text(path, text, follow=True, mode=None):
             mask = os.umask(0)
             os.umask(mask)
             os.chmod(temporary, 0o666 & ~mask)
+        if check:
+            check()
         os.replace(temporary, path)
-    except OSError:
+    except (OSError, Stop):
         if os.path.exists(temporary):
             os.unlink(temporary)
         raise

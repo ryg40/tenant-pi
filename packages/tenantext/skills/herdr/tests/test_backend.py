@@ -80,6 +80,7 @@ RUNS = {
     "last-reply": ["last-reply.py", "w:task"],
     "delegate": ["delegate.py", "--harness", "pi", "--role", "worker", "--model", "example/model", "--task", "HANDOFF",
                  "--result", "NO-RESULT"],
+    "move": ["move.py", "w:task", "--go"],
     "watch": ["watch.py", "--pane", "w:task", "--file", "NO-RESULT", "--timeout", "0", "--blocked"],
 }
 
@@ -154,7 +155,8 @@ class Backend(unittest.TestCase):
                 # ask.py, close.py and last-reply.py are ported (test_core_ask.py): the fake terminal of their target
                 # hosts no agent and has no record, so they refuse it with the same exit and no action.
                 # delegate.py and watch.py --blocked are ported: delegate.py starts spawn.py, and watch.py waits.
-                self.assert_each_script_does_nothing(skip=("spawn", "init", "panes", "delegate", "watch"), **fake)
+                # move.py reads its Herdr 1 pane from both backends (test_move.py).
+                self.assert_each_script_does_nothing(skip=("spawn", "init", "panes", "delegate", "watch", "move"), **fake)
 
     @full_edition
     def test_spawn_on_a_live_ancestor_terminal_with_stale_herdr_values_starts_with_hc_run_only(self):

@@ -1,5 +1,5 @@
 import type { AnthropicStatusSnapshot } from "../anthropic-usage/status.ts";
-import { SLOTS as CLAUDE_ACCOUNT_SLOTS } from "../../shared/claude-accounts.mjs";
+import { READING_GRACE_MS, SLOTS as CLAUDE_ACCOUNT_SLOTS } from "../../shared/claude-accounts.mjs";
 import type { CodexStatusSnapshot } from "../codex-accounts/status.ts";
 import type { CopilotStatusSnapshot } from "../copilot-usage/status.ts";
 import type { GoogleStatus } from "../google-ultra-usage/status.ts";
@@ -7,8 +7,9 @@ import { CLOCK_SKEW_MS, parseZonedTimestamp } from "../../src/period-end.ts";
 import { ANTIGRAVITY_POLL_MS, checkAntigravity, type AntigravityOptions, type AntigravityResult } from "./antigravity.ts";
 import { checkOpenRouter, dollars, OPENROUTER_POLL_MS, type OpenRouterOptions, type OpenRouterResult } from "./openrouter.ts";
 import { checkServr } from "./servr.ts";
+import { extractionAlarm } from "./extraction.ts";
 import { checkOkknow } from "./okknow.ts";
-import type { ServrServer, DashboardSnapshot, IntegrationSnapshot, IntegrationSource, LimitsAccount, LimitsPeriod, LimitsSnapshot, LimitsWindow, OkknowState, StatusSnapshot, StatusState } from "./types.ts";
+import type { ServrServer, DashboardSnapshot, ExtractionAlarm, IntegrationSnapshot, IntegrationSource, LimitsAccount, LimitsPeriod, LimitsSnapshot, LimitsWindow, OkknowState, StatusSnapshot, StatusState } from "./types.ts";
 
 const states = new Set(["ok", "warning", "error", "unknown"]);
 export function state(value: unknown): StatusState {
@@ -248,20 +249,39 @@ export function anthropicStatus(value: unknown, now = Date.now(), lifetimeFloor 
   if (Array.isArray(v.accounts)) {
     const accounts: LimitsAccount[] = [];
     let severity: StatusState = "ok";
+    let earliest: { checkedAt: number; staleAfter: number } | undefined;
+    let hasUntimed = false;
+    const consider = (timing: { checkedAt: number; staleAfter: number }) => {
+      if (timing.checkedAt <= 0) return;
+      if (!earliest || timing.checkedAt + timing.staleAfter < earliest.checkedAt + earliest.staleAfter) earliest = timing;
+    };
     for (const raw of v.accounts.slice(0, ANTHROPIC_SLOTS.size)) {
       const a = record(raw);
       if (!a || typeof a.slot !== "string" || !ANTHROPIC_SLOTS.has(a.slot) || accounts.some(x => x.order === 900 + Number(a.slot))) continue;
       if (a.state !== "ok" && a.state !== "error" && a.state !== "unknown") continue;
       const { windows, severity: s } = anthropicWindows(a.windows, a.state);
-      if (s !== "error" && !windows.length) continue;
+      // Only the literal boolean crosses. An expired login is never an error: it keeps its last windows, or none.
+      const expired = a.expired === true && a.state !== "error";
+      if (s !== "error" && !windows.length && !expired) continue;
       const accountPlan = typeof a.plan === "string" && ANTHROPIC_PLANS.has(a.plan) ? a.plan : undefined;
       accounts.push({ label: `Claude${a.slot}${a.active === true ? "*" : ""}`, order: 900 + Number(a.slot), state: accountState(a.state),
-        windows: a.state === "error" ? [] : windows, ...(accountPlan ? { plan: accountPlan } : {}) });
+        windows: a.state === "error" ? [] : windows, ...(accountPlan ? { plan: accountPlan } : {}), ...(expired ? { expired: true as const } : {}) });
       if (rankState(s) > rankState(severity)) severity = s;
+      // Expired rows carry their own mark and do not make the group stale. A saved reading keeps its own deadline
+      // independent of the footer's health poll minimum; other rows take the minimum before the earliest deadline wins.
+      if (!expired) {
+        if (number(a.checkedAt) !== undefined && number(a.staleAfter) !== undefined) {
+          consider(a.saved === true
+            ? times(a, now, MAX_QUOTA_LIFETIME_MS + READING_GRACE_MS, 0)
+            : times(a, now, MAX_QUOTA_LIFETIME_MS, lifetimeFloor));
+        } else hasUntimed = true;
+      }
     }
     if (!accounts.length) return;
     accounts.sort((a, b) => a.order - b.order);
-    return { state: severity, summary: severity, accounts, route: { state: "unknown" }, source, plan, ...times(v, now, MAX_QUOTA_LIFETIME_MS, lifetimeFloor) };
+    if (hasUntimed) consider(times(v, now, MAX_QUOTA_LIFETIME_MS + READING_GRACE_MS, lifetimeFloor));
+    const timing = earliest ?? { checkedAt: 0, staleAfter: 0 };
+    return { state: severity, summary: severity, accounts, route: { state: "unknown" }, source, plan, ...timing };
   }
   const { windows, severity } = anthropicWindows(typed.windows, v.state);
   // A reading with no valid window has nothing to meter.
@@ -361,6 +381,10 @@ export class HealthAdapter {
   async servr(): Promise<ServrServer | undefined> {
     if (this.disposed) return undefined;
     return this.servrCheck(stop => { this.stops.add(stop); return () => this.stops.delete(stop); });
+  }
+  /** The sign of the hourly check of failed and waiting OpenViking extractions, from its state file. `undefined`: no sign. */
+  extraction(): ExtractionAlarm | undefined {
+    return this.disposed ? undefined : extractionAlarm();
   }
   async check(source: "OK" | "OV", url: string, timeout: number, lifetime: number): Promise<IntegrationSnapshot> {
     const controller = new AbortController();

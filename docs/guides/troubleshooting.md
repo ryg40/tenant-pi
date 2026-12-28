@@ -1,6 +1,15 @@
 # Troubleshooting
 
-Each kit script prints a failure as one static line. This guide lists the known failure classes and the fix.
+Each kit script prints a failure as one static line. Find your line or sign here:
+
+| What you see | Section |
+| --- | --- |
+| `install: <reason>`, or a line that starts with `kept:` or `skipped:` | [install.sh](#installsh) |
+| A JSON object with `error` | [How to read a diagnostic](#how-to-read-a-diagnostic) |
+| `mismatch`, `missing`, the wrong profile, a missing key, a warning about packages | [Runtime and environment](#runtime-and-environment) |
+| A message of `ask.py` or `spawn.py` | [Herdr](#herdr) |
+| `unreviewed_file`, or a finding of the documentation check | [Kit checks](#kit-checks) |
+| Something else | [When nothing here fits](#when-nothing-here-fits) |
 
 ## Record the facts first
 
@@ -111,11 +120,11 @@ An update of the package writes the old manifest again. See [host peer overrides
 
 ### `pi install` prints `vulnerabilities` and a hint to run `npm audit fix`
 
-The `pi install` line of the `wiki` package prints an audit summary of npm for the dependency tree of the package: a count of vulnerabilities, a hint to run `npm audit fix`, and an `npm warn install-scripts` line. This output is expected, and the install did not fail. The kit did not review these findings.
+The install did not fail. The text is the audit summary of npm for the dependency tree of a package, for example `wiki`. The kit did not review these findings. The Pi versions 1.9.1 and 1.11.0 run npm with `--no-audit`, so `pi install` prints no audit summary there; another version can print one. The `npm warn install-scripts` line of the `wiki` package is expected too.
 
-Warning: do not run `npm audit fix` in the profile, and do not run `npm audit fix --force`. The command changes the installed packages of the profile. It can undo the peer override, and it can install versions that the kit did not review.
+Warning: do not run `npm audit fix` in the profile, also not with `--force`. The command changes the installed packages of the profile. It can undo the peer override, and it can install versions that the kit did not review.
 
-To go without the module, run `pi remove npm:@zosmaai/pi-llm-wiki` with the `PI_CODING_AGENT_DIR` of the profile. See [the optional modules](../../INSTALL.md#optional-modules).
+To go without the module, run `~/.local/bin/<name> remove npm:@zosmaai/pi-llm-wiki` with the name of the profile. Do not use plain `pi`: it changes the default profile, and a kit launcher overrides `PI_CODING_AGENT_DIR`. For a profile of `--shell none`, see [the top of the page after the install](../../POST_INSTALL.md#after-the-install). See [the optional modules](../../INSTALL.md#optional-modules).
 
 ## Herdr
 
@@ -140,7 +149,7 @@ unreviewed_file: repository inventory
 
 One path line follows the finding line for each such file. The sample shows the first.
 
-1. Remove the cache directory: `rm -rf .pytest_cache`. Check the path before you run it.
+1. Check that you are at the root of the clone. Then remove the cache directory: `rm -rf .pytest_cache`.
 2. Run the tests with `python3 scripts/check.py --tier fast`.
 
 The same failure comes from any untracked file in the clone.

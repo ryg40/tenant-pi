@@ -3,23 +3,26 @@
 import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import {
-	accessSync, chmodSync, closeSync, constants, existsSync, fchmodSync, fstatSync, linkSync, lstatSync, mkdirSync, openSync,
-	readdirSync, readFileSync, realpathSync, renameSync, statSync, unlinkSync, writeFileSync,
+	chmodSync, closeSync, constants, existsSync, fchmodSync, fstatSync, linkSync, lstatSync, mkdirSync, openSync,
+	readdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync,
 } from "node:fs";
-import { homedir, hostname } from "node:os";
-import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
+import { hostname } from "node:os";
+import { basename, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { classify, CODE_LINES } from "./classify.mjs";
-import { appendText } from "./jsonl.mjs";
+import { appendText, FORMAT, FormatStop, isNewer, newerLine, newerRecord, newerText } from "./jsonl.mjs";
+import { checkedRoot, pathDamage, placeDamage, stateRoot } from "./place.mjs";
 import { defaultDir, MAX_BYTES, readFolder } from "./reader.mjs";
+import { GROUP } from "./rules.mjs";
 
-// Version 2: the key of a question holds the record id (fix round 1 of the integration).
+// The format of a question file and of `staged.json`. Version 2: the key of a question holds the record id. Each other
+// store file has its own newest format (`FORMAT`).
 export const VERSION = 2;
 const READER = fileURLToPath(new URL("./reader.mjs", import.meta.url));
 // A machine name and a pane address become arguments of `hc`: they must not start with `-`. A machine name goes into
 // each key, so it has the length bound of a pane address.
-const NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
+export const NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 // The rule of the two writers (`TERMINAL_ID_RE` of permission-request.py, `TERM_RE` of pi-requests.js).
 const TERMINAL_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 const ID_RE = /^q_[0-9a-f]{16}$/;
@@ -54,19 +57,9 @@ function readRegular(path, max) {
 	}
 }
 
-// ---- settings ----------------------------------------------------------------------------
+export { stateRoot };
 
-/**
- * The state root of the own store. A caller that has its own root (the dry run) gives it to `pass` as `root`. A root that
- * is not an absolute path throws: each command would then use another store in each folder that it runs in. The root
- * comes back in one spelling, with no final slash and no `.` or `..` part, so each check and each write sees one path: with
- * `<link>/` or `<link>/.`, a check would follow the link and a check of `<link>` would not.
- */
-export function stateRoot(env = process.env) {
-	const root = String(env.COMMANDR_STATE_ROOT ?? "").trim() || join(env.HOME || homedir(), ".local", "state", "commandr");
-	if (!isAbsolute(root)) throw new Error(`the state root must be an absolute path, not ${JSON.stringify(root.slice(0, 80))} (COMMANDR_STATE_ROOT or HOME)`);
-	return resolve(root);
-}
+// ---- settings ----------------------------------------------------------------------------
 
 /** The name of this machine: `COMMANDR_MACHINE`, else the first part of the host name. A bad name throws. */
 export function localMachine(env = process.env) {
@@ -165,9 +158,9 @@ function safeRun(runner, argv, opts) {
 	}
 }
 
-/** The text that runs the reader on another machine from standard input. */
+/** The text that runs the reader on another machine from standard input. `now` is the time of the clock there. */
 export function remoteScript() {
-	return `${readFileSync(READER, "utf8")}\nprocess.stdout.write(JSON.stringify(readFolder(defaultDir())) + "\\n");\n`;
+	return `${readFileSync(READER, "utf8")}\nprocess.stdout.write(JSON.stringify({ ...readFolder(defaultDir()), now: Date.now() }) + "\\n");\n`;
 }
 
 // The output of a reader, checked. Only `ok: true` with a list of entries is a seen machine; each other
@@ -183,9 +176,16 @@ function checkRead(out) {
 	return { ok: true, error: null, entries, badItems: out.entries.length - entries.length };
 }
 
-// Reads the request folder of one machine. This machine: in this process. Another machine: one runner call.
-function readMachine(machine, local, runner, env) {
-	if (machine === local) return checkRead(readFolder(defaultDir(env)));
+// The most that the clock of another machine may differ, as for `order-space`.
+const CLOCK_MS = 5_000;
+// What a pass says of the clock of a machine, beside null for a good one. Both are in CAUSES of `watch/readers.py`.
+const CLOCKS = Object.freeze(["the clocks differ", "no time"]);
+
+// Reads the request folder of one machine. This machine: in this process. Another machine: one runner call. `at` is the
+// time there, because the times in its records come from its clock, and `clock` says why the times there are not sure.
+function readMachine(machine, local, runner, env, now) {
+	const before = now();
+	if (machine === local) return { ...checkRead(readFolder(defaultDir(env))), at: before, clock: null };
 	const r = safeRun(runner, ["hc", "exec", "--on", machine, "--timeout", "60", "-i", "--", "node", "--input-type=module", "-"],
 		{ input: remoteScript(), timeoutMs: 90_000 });
 	let out;
@@ -197,7 +197,9 @@ function readMachine(machine, local, runner, env) {
 	} catch (err) {
 		return { ok: false, error: `bad reader output: ${textOf(err, 120)}`, entries: [], badItems: 0 };
 	}
-	return checkRead(out);
+	const there = Number.isFinite(out?.now) ? out.now : null;
+	const clock = there === null ? "no time" : there < before - CLOCK_MS || there > now() + CLOCK_MS ? "the clocks differ" : null;
+	return { ...checkRead(out), at: there ?? before, clock };
 }
 
 // The panes that the host `hc` knows, by address (a remote pane is `<machine>/<address>`).
@@ -243,7 +245,7 @@ function recordText(v, what) {
  * The questions of one Herdr record text, or throws for a broken record. A record of kind `question`
  * (a dialog of Claude Code or Pi) gives one question per question of the dialog. A record of kind
  * `permission` (a card) gives one question. The types of the record come first: a field of a wrong type makes the
- * record bad (fix round 1 of the integration), so `multi_select: "true"` never becomes `false`.
+ * record bad, so `multi_select: "true"` never becomes `false`.
  */
 export function questionsOf(text, machine, nowMs) {
 	if (typeof text !== "string" || text.length > MAX_BYTES) throw new Error("not a record text, or too large");
@@ -380,6 +382,23 @@ function storedStaged(o) {
 	return { writes };
 }
 
+// The stop text for a newer format in the text of `staged.json`, else null: first its own format, then each question and
+// each journal line in it, because `Store.replay` writes them into the store. A broken text has no such part.
+function newerStaged(text, name) {
+	const v = newerRecord(text, VERSION);
+	if (v !== null) return newerText(name, v, VERSION);
+	let writes;
+	try { writes = JSON.parse(text)?.writes; } catch { /* `replay` moves it away */ }
+	for (const w of Array.isArray(writes) ? writes : []) {
+		if (isNewer(w?.q, VERSION)) return newerText(`a question in ${name}`, w.q.v, VERSION);
+		for (const l of Array.isArray(w?.lines) ? w.lines : []) {
+			const n = typeof l === "string" ? newerLine(l, FORMAT) : null;
+			if (n !== null) return newerText(`a journal line in ${name}`, n);
+		}
+	}
+	return null;
+}
+
 // A journal line text that is an object with an `event` text.
 function journalEntry(text) {
 	try {
@@ -392,30 +411,13 @@ function journalEntry(text) {
 
 // A `pass` line of the journal on its known fields.
 function storedPass(l) {
-	const machines = Array.isArray(l.machines) ? l.machines.slice(0, 1000).filter(plainObject)
-		.map((m) => ({ machine: keep(m.machine, isText), ok: m.ok === true, files: keep(m.files, isCount), bad: keep(m.bad, isCount) })) : [];
-	return { at: keep(l.at, isText), bad: keep(l.bad, isCount) ?? 0, badStore: keep(l.badStore, isCount) ?? 0, machines };
+	const machines = Array.isArray(l.machines) ? l.machines.filter(plainObject)
+		.map((m) => ({ machine: keep(m.machine, isText), ok: m.ok === true, files: keep(m.files, isCount), bad: keep(m.bad, isCount),
+			// A pass of an older commandr did not look at the clocks. Its first row is the machine that it ran on, with one clock.
+			clock: m.clock === null || (m.clock === undefined && m === l.machines[0]) ? null : CLOCKS.includes(m.clock) ? m.clock : "no time" })) : [];
+	return { at: keep(l.at, isText), bad: keep(l.bad, isCount) ?? 0, badStore: keep(l.badStore, isCount) ?? 0, machines,
+		settingError: keep(l.settingError, isText) };
 }
-
-// The real path of `path`, also of a path that does not exist yet: the real path of its nearest part that exists, then
-// the rest of the path. Null when that part has no real path (a link that points nowhere, a part that is no folder).
-function realPath(path) {
-	let p = resolve(path), rest = "";
-	for (;;) {
-		try {
-			return join(realpathSync(p), rest);
-		} catch (err) {
-			let present = true;
-			try { present = lstatSync(p, { throwIfNoEntry: false }) !== undefined; } catch { /* present */ }
-			if (err?.code !== "ENOENT" || present || dirname(p) === p) return null;
-		}
-		rest = join(basename(p), rest);
-		p = dirname(p);
-	}
-}
-
-// True when the path `inner` is the path `outer` or lies in it.
-const within = (outer, inner) => inner === outer || inner.startsWith(outer.endsWith(sep) ? outer : `${outer}${sep}`);
 
 /**
  * The own store. A store file that cannot be read or parsed, or that fails its check, stops no command: it is skipped
@@ -439,6 +441,7 @@ export class Store {
 		this.repair = repair;
 		this.badFiles = [];
 		this.damage = [];
+		this.listed = false; // true after `all` listed the questions
 	}
 
 	rel(path) {
@@ -450,37 +453,11 @@ export class Store {
 		if (!this.damage.includes(text)) this.damage.push(text);
 	}
 
-	// The damage of one store path, added to `damage`; true when there is damage. An absent path is no damage. A link is
-	// damage: a write would follow it out of the store. `append`: the file gets appends in place, so a second name (a hard
-	// link) is damage too. The other files are replaced by a rename, and the lock code makes hard links on purpose.
+	// The damage of one store path (`pathDamage`), added to `damage`; true when there is damage.
 	checkPath(path, folder, append = false) {
-		let st;
-		try {
-			st = lstatSync(path);
-		} catch (err) {
-			if (err?.code === "ENOENT") return false;
-			this.harm(`${this.rel(path)}: ${textOf(err?.code || err, 40)}`);
-			return true;
-		}
-		if (st.isSymbolicLink()) {
-			this.harm(`${this.rel(path)} is a link, and a write would follow it: replace it with a ${folder ? "folder" : "file"}`);
-			return true;
-		}
-		if (folder ? !st.isDirectory() : !st.isFile()) {
-			this.harm(`${this.rel(path)} is not a ${folder ? "folder" : "regular file"}: move it away`);
-			return true;
-		}
-		if (append && st.nlink > 1) {
-			this.harm(`${this.rel(path)} has a second name (a hard link), and a write would change that file too: replace it with a copy`);
-			return true;
-		}
-		try {
-			accessSync(path, constants.R_OK | constants.W_OK | (folder ? constants.X_OK : 0));
-		} catch (err) {
-			this.harm(`${this.rel(path)} cannot be read and written (${textOf(err?.code || err, 40)}): fix its mode`);
-			return true;
-		}
-		return false;
+		const text = pathDamage(path, this.rel(path), folder, append);
+		if (text !== null) this.harm(text);
+		return text !== null;
 	}
 
 	// The damage of the store paths that a pass writes: the root (a folder), and in it `questions` (a folder),
@@ -497,14 +474,11 @@ export class Store {
 		return this.damage;
 	}
 
-	// The damage of the place of the root: the state root is the input folder, lies in it or holds it, also through a link
-	// of a folder above it. True when there is damage. It changes nothing.
+	// The damage of the place of the root (`placeDamage`), added to `damage`; true when there is damage.
 	placeDamage() {
-		const root = realPath(this.root), input = realPath(this.input);
-		if (root !== null && input !== null && !within(root, input) && !within(input, root)) return false;
-		this.harm(`the state root ${this.root} and the input folder ${this.input} overlap, or one of them has no real path: `
-			+ "use a state root apart from the input folder");
-		return true;
+		const text = placeDamage(this.root, this.input);
+		if (text !== null) this.harm(text);
+		return text !== null;
 	}
 
 	// The texts of a lock that stops each pass until a person removes a file (`takeLock`): a lock with no pid, and a lock
@@ -519,10 +493,45 @@ export class Store {
 		else if (taker && !alive(taker)) this.harm(deadTakeover(guard, taker));
 	}
 
-	// The damage that stops each write before it starts: the store paths (`pathDamage`) and the place of the root
-	// (`placeDamage`). The pass and `send` check it. It changes nothing.
+	// The damage of a store that a newer commandr wrote: a file, a journal line or a part of `staged.json` with a larger `v`
+	// than this program knows for its kind. A read here has no size bound: a file that cannot be read whole, and a
+	// `questions` folder that cannot be listed, have no known format, and they are damage too. This program would move such
+	// a file away as a bad one, or write below it. True when there is damage. It changes nothing.
+	newerDamage() {
+		let names = [];
+		try {
+			names = readdirSync(this.qdir).filter((n) => QFILE_RE.test(n)).map((n) => join(this.qdir, n));
+		} catch (err) {
+			if (err?.code !== "ENOENT") {
+				this.harm(`questions cannot be listed (${textOf(err?.code || err, 40)}), so the format of its files is not known`);
+				return true;
+			}
+		}
+		const by = (find, known) => (text, name) => {
+			const v = find(text, known);
+			return v === null ? null : newerText(name, v, known);
+		};
+		for (const [path, find] of [[this.stagedFile, newerStaged], [this.machinesFile, by(newerRecord, FORMAT)],
+			[this.journalFile, by(newerLine, FORMAT)], ...names.map((path) => [path, by(newerRecord, VERSION)])]) {
+			let newer;
+			try {
+				newer = find(readRegular(path, Infinity).text, this.rel(path));
+			} catch (err) {
+				if (err?.code === "ENOENT") continue;
+				this.harm(`${this.rel(path)} cannot be read (${textOf(err?.code || err, 40)}), so its format is not known: move it away`);
+				return true;
+			}
+			if (newer === null) continue;
+			this.harm(newer);
+			return true; // one file is enough: a newer store can hold thousands
+		}
+		return false;
+	}
+
+	// The damage that stops each write before it starts: the store paths (`pathDamage`), the place of the root
+	// (`placeDamage`) and a newer format (`newerDamage`). The pass and `send` check it. It changes nothing.
 	writeDamage() {
-		if (!this.pathDamage().length) this.placeDamage();
+		if (!this.pathDamage().length && !this.placeDamage()) this.newerDamage();
 		return this.damage;
 	}
 
@@ -580,8 +589,8 @@ export class Store {
 	}
 
 	// The value that `check` gives for the parsed file (null for a bad value), or null when the file is absent or bad.
-	// `max` is the size bound in bytes.
-	readJson(path, check, max = MAX_STORE_BYTES) {
+	// `known` is the newest format of this kind of file, and `max` the size bound in bytes.
+	readJson(path, check, known, max = MAX_STORE_BYTES) {
 		let text;
 		try {
 			text = readRegular(path, max).text;
@@ -592,14 +601,23 @@ export class Store {
 			else this.badFile(path, err?.code || err);
 			return null;
 		}
+		let o;
 		try {
-			const value = check(JSON.parse(text));
-			if (value === null) throw new Error("not a store record");
-			return value;
+			o = JSON.parse(text);
+			const value = isNewer(o, known) ? null : check(o);
+			if (value !== null) return value;
 		} catch (err) {
 			this.badFile(path, err);
 			return null;
 		}
+		if (!isNewer(o, known)) {
+			this.badFile(path, "not a store record");
+			return null;
+		}
+		// A newer commandr wrote it after the check of this command (`newerDamage`): a pass stops, and moves nothing.
+		this.harm(newerText(this.rel(path), o.v, known));
+		if (this.repair) throw new FormatStop(this.damage.at(-1));
+		return null;
 	}
 
 	// Writes a whole file through a new temporary file and a rename, mode 0600. A temporary file of this pid is of this
@@ -660,7 +678,7 @@ export class Store {
 	 * a line that the journal holds is that line. Gives the count of the question files.
 	 */
 	replay() {
-		const s = this.readJson(this.stagedFile, storedStaged, Infinity);
+		const s = this.readJson(this.stagedFile, storedStaged, VERSION, Infinity);
 		if (!s) return 0;
 		let text = "";
 		try {
@@ -672,27 +690,40 @@ export class Store {
 		return s.writes.length;
 	}
 
-	// The ids of the questions in `staged.json` (a change that a pass has not finished). It changes nothing.
-	stagedIds() {
-		return new Set((this.readJson(this.stagedFile, storedStaged, Infinity)?.writes ?? []).map((w) => w.q.id));
-	}
-
-	// The journal lines that are objects. A journal that cannot be read is damage and gives no line.
-	journalLines() {
-		let text;
+	/**
+	 * The journal lines, and whether each pass that began has ended (`ended`). A pass writes the line `pass-start` before its
+	 * first change and `pass` after its last one, so the last line is whole and is `pass`; only `send` adds lines beside a pass.
+	 * An older commandr wrote no `pass-start`: a lock, `staged.json` or another last line shows its cut pass.
+	 */
+	marks() {
+		let text = "";
 		try {
 			text = readRegular(this.journalFile, Infinity).text;
 		} catch (err) {
 			this.readFailed("journal.jsonl cannot be read", err);
-			return [];
 		}
-		return text.split("\n").filter(Boolean).map((l) => {
+		const lines = text.split("\n"), whole = lines.pop() === "", parsed = lines.filter(Boolean).map((l) => {
 			try { return JSON.parse(l); } catch { return null; }
-		}).filter(plainObject);
+		});
+		const last = parsed.findLast((l) => l?.event !== "would");
+		const left = [this.lockFile, this.stagedFile].some((path) => {
+			try { return lstatSync(path, { throwIfNoEntry: false }) !== undefined; } catch { return false; } // damage (`checkPath`)
+		});
+		return { text, lines: parsed.filter(plainObject), ended: whole && !left && (last === undefined || last?.event === "pass") };
+	}
+
+	// The ids of the questions in `staged.json` (a change that a pass has not finished). It changes nothing.
+	stagedIds() {
+		return new Set((this.readJson(this.stagedFile, storedStaged, VERSION, Infinity)?.writes ?? []).map((w) => w.q.id));
+	}
+
+	// The journal lines that are objects. A journal that cannot be read is damage and gives no line.
+	journalLines() {
+		return this.marks().lines;
 	}
 
 	get(id) {
-		return this.readJson(join(this.qdir, `${id}.json`), (o) => storedQuestion(o, `${id}.json`));
+		return this.readJson(join(this.qdir, `${id}.json`), (o) => storedQuestion(o, `${id}.json`), VERSION);
 	}
 
 	// Writes a question file, or gives false: a question that its own reader would not take back is not written. The pass
@@ -707,16 +738,31 @@ export class Store {
 		return true;
 	}
 
-	// Each good stored question. A `questions` path that cannot be listed is damage and gives no question.
+	// Each good stored question. A `questions` path that cannot be listed is damage and gives no question. A pass stops
+	// there: it works on this list, and it would report a success for questions that it did not see.
 	all() {
 		let names;
 		try {
 			names = readdirSync(this.qdir);
 		} catch (err) {
+			if (this.repair) throw new Error(`questions cannot be listed (${textOf(err?.code || err, 40)}): the pass stopped`);
 			this.readFailed("questions cannot be listed", err);
 			return [];
 		}
-		return names.filter((n) => QFILE_RE.test(n)).map((n) => this.readJson(join(this.qdir, n), (o) => storedQuestion(o, n))).filter(Boolean);
+		this.listed = true;
+		return names.filter((n) => QFILE_RE.test(n)).map((n) => this.readJson(join(this.qdir, n), (o) => storedQuestion(o, n), VERSION)).filter(Boolean);
+	}
+
+	// The journal line of the last pass that ended, or null. A pass writes it last.
+	lastPass(lines = this.journalLines()) {
+		const last = lines.findLast((l) => l.event === "pass");
+		return last ? storedPass(last) : null;
+	}
+
+	// Why the questions are not known after a call of `all`, or null when they are.
+	unknown(last = this.lastPass()) {
+		if (!last) return `No pass has ended in ${this.root}: the open questions are not known.`;
+		return this.listed ? null : "The questions cannot be listed: the open questions are not known.";
 	}
 
 	// The count of the `.bad` copies that the passes made, in `questions` and of `machines.json`.
@@ -732,7 +778,7 @@ export class Store {
 	}
 
 	machines() {
-		return this.readJson(this.machinesFile, storedMachines) ?? {};
+		return this.readJson(this.machinesFile, storedMachines, FORMAT) ?? {};
 	}
 
 	// A list larger than the size bound of its reader is not written: the last file stays.
@@ -741,10 +787,12 @@ export class Store {
 		if (Buffer.byteLength(text) <= MAX_STORE_BYTES) this.writeFile(this.machinesFile, text);
 	}
 
-	// One pass at a time (`takeLock`). The pass removes only its own lock: the lock of another pass stays.
+	// One pass at a time (`takeLock`). The pass removes only its own lock: the lock of another pass stays. A newer commandr
+	// can have written the store since the check of this command, so the format check comes again under the lock.
 	withLock(fn) {
 		const release = holdLock(this.lockFile);
 		try {
+			if (this.newerDamage()) throw new FormatStop(this.damage.at(-1));
 			return fn();
 		} finally {
 			release();
@@ -852,6 +900,9 @@ function dropDeadTakeover(path) {
 	if (!pid || alive(pid)) return;
 	try { unlinkSync(path); } catch { /* left in place */ }
 }
+
+/** The store of the settings for a command that writes files of its own there, after the checks of `checkedRoot`. */
+export const ownStore = (names = []) => new Store(checkedRoot(names));
 
 /**
  * The lock of one pass, as an open file. A free lock needs one link (`makeOwn`) and no second file; then the pass removes
@@ -1013,6 +1064,7 @@ export function pass({ env = process.env, runner = defaultRunner, now = () => Da
 	store.init();
 	const { local, dry, other, machines } = set;
 	return store.withLock(() => {
+		store.journal({ event: "pass-start" }); // before the first change (`Store.marks`)
 		store.replay();
 		const nowMs = now();
 		const at = new Date(nowMs).toISOString();
@@ -1032,8 +1084,8 @@ export function pass({ env = process.env, runner = defaultRunner, now = () => Da
 			store.commit([{ q: { ...q, unread, wouldAnswer: same ? q.wouldAnswer : would }, events: same ? [] : [decisionLine(q, would)] }]);
 		};
 		for (const machine of machines) {
-			const read = readMachine(machine, local, runner, env);
-			const m = { machine, ok: read.ok, files: read.entries.length + read.badItems, bad: read.badItems, error: read.ok ? null : read.error };
+			const read = readMachine(machine, local, runner, env, now);
+			const m = { machine, ok: read.ok, files: read.entries.length + read.badItems, bad: read.badItems, error: read.ok ? null : read.error, clock: read.clock ?? null };
 			if (!read.ok) {
 				seen[machine] = { ...seen[machine], lastTry: at, error: read.error };
 				store.journal({ event: "machine-failed", machine, error: read.error });
@@ -1054,7 +1106,7 @@ export function pass({ env = process.env, runner = defaultRunner, now = () => Da
 				let qs;
 				try {
 					if (entry.error) throw new Error(String(entry.error));
-					qs = questionsOf(entry.text, machine, nowMs);
+					qs = questionsOf(entry.text, machine, read.at);
 				} catch (err) {
 					badRecord(entry, err);
 					continue;
@@ -1147,7 +1199,7 @@ export function pass({ env = process.env, runner = defaultRunner, now = () => Da
 		}
 		store.saveMachines(seen);
 		result.badStore = store.badFiles.length;
-		store.journal({ event: "pass", machines: result.machines.map((x) => ({ machine: x.machine, ok: x.ok, files: x.files, bad: x.bad })),
+		store.journal({ event: "pass", machines: result.machines.map((x) => ({ machine: x.machine, ok: x.ok, files: x.files, bad: x.bad, clock: x.clock })),
 			added: result.added, changed: result.changed, lost: result.lost, classified: result.classified, bad: result.bad,
 			badStore: result.badStore, settingError: result.settingError });
 		return result;
@@ -1202,7 +1254,8 @@ const clip = (s, n) => {
 const WOULD_TEXT = Object.freeze({ take: "would take", hold: "held", owner: "for you" });
 
 /**
- * The owner queue as text: the open questions by machine and space, and a line per machine not seen. Each line with
+ * The owner queue as text: the open questions by machine and space, and a line per machine not seen. When no pass ended,
+ * the text says that the questions are not known. Each line with
  * a stored answer gives the class and `would take <label>`, `held` or `for you` before the option. Each damage of the
  * store comes first, as a line `store damage: <text>`, then the setting errors, as one line `setting error: <text>`.
  */
@@ -1230,17 +1283,85 @@ export function queue({ env = process.env, now = () => Date.now() } = {}) {
 				+ `${(w ? WOULD_TEXT[w.answer] : "").padEnd(10)} ${clip(w?.label ?? q.recommended ?? "-", 50)}`);
 		}
 	}
-	if (!open.length) lines.push("No open question.");
+	const unknown = store.unknown();
+	if (unknown || !open.length) lines.push(unknown ?? "No open question.");
 	for (const [machine, s] of Object.entries(seen).sort()) {
 		if (s.error) lines.push(`${machine}: not seen since ${s.lastSeen ?? "never"} (${clip(s.error, 80)})`);
 	}
+	// The same doubt as in `openQuestions`. Without a finished pass, the line above says it for all.
+	const { ended, lines: journal } = store.marks(), last = store.lastPass(journal), set = settingState(env, store.root);
+	if (last && !ended) lines.push("Warning: a pass runs or was cut, so these questions can be from two moments.");
+	const found = doubts(last, set, open);
+	if (last) for (const [machine, cause] of [...found.doubt].sort()) {
+		if (!seen[machine]?.error) lines.push(`Warning: questions of ${machine} can be missing here, or be over: ${cause}.`);
+	}
+	if (last?.settingError) lines.push("Warning: the last pass had a setting error, so it can have left out a machine.");
 	const damage = store.lockDamage().map((d) => `store damage: ${d}`);
-	const set = settingState(env, store.root);
 	// Each line of the text, also a damage or a setting text, holds no control character (`plain`).
 	return `${[...damage, ...(set.error ? [`setting error: ${set.error}`] : []), ...lines].join("\n").split("\n").map(plain).join("\n")}\n`;
 }
 
-/** Counts by state, the open questions by stored answer, the last pass, the bad records and the damage of the store. */
+/**
+ * The open questions with no text of a person, for `queue --json` and the export. `unknown` says why there is no list (else
+ * null): `questions` is null then. `doubt` has the cause for each machine, the store and the settings that can hide a
+ * question: with an empty one the list is complete, as of `last_pass`. A cause is one of CAUSES of `watch/readers.py`. As
+ * there, this machine is `local`, and a pane of another machine has its name before it.
+ * The list is that of one finished pass. While a pass runs or was cut, or when one ran during the reading, it tries again
+ * for about a second, and then the list is unknown.
+ */
+export function openQuestions({ env = process.env } = {}) {
+	for (let tries = 1; tries <= 6; tries++) {
+		const found = oneReading(env);
+		if (found) return found;
+		Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 200);
+	}
+	const cause = "no finished pass";
+	return { v: 1, last_pass: null, unknown: cause, doubt: { "the store": cause }, questions: null };
+}
+
+/**
+ * What can hide an open question, or show one that is over: the cause for each machine, and for the settings. The machines
+ * are those of the settings, of the last pass (another process can have other settings) and of the open questions.
+ */
+function doubts(last, set, open) {
+	const doubt = new Map(), read = new Map((last?.machines ?? []).map((x) => [x.machine, x]));
+	for (const m of new Set([...set.machines, ...read.keys(), ...open.map((q) => q.machine)])) {
+		const x = read.get(m);
+		const cause = !x ? "no reading" : !x.ok ? "failed" : x.bad !== 0 ? "cannot be read" : x.clock;
+		if (cause && NAME_RE.test(m ?? "")) doubt.set(m, cause);
+	}
+	return { doubt, settings: set.error !== null || Boolean(last?.settingError) };
+}
+
+// What `openQuestions` gives, or null when the files are not those of one finished pass.
+function oneReading(env) {
+	const store = new Store(stateRoot(env), { input: defaultDir(env) }), before = store.marks();
+	if (!before.ended) return null;
+	const open = store.all().filter((q) => q.state === "open"), last = store.lastPass(before.lines), set = settingState(env, store.root);
+	const damaged = store.writeDamage().length > 0 || store.badFiles.length > 0;
+	const name = (m) => (m === set.local ? "local" : m);
+	const found = doubts(last, set, open);
+	const doubt = Object.fromEntries([...found.doubt].map(([m, cause]) => [name(m), cause]));
+	const after = store.marks();
+	if (!after.ended || after.text !== before.text) return null;
+	// A machine name has no space in it.
+	if (damaged) doubt["the store"] = "cannot be read";
+	if (found.settings) doubt["the settings"] = "wrong form";
+	const asked = (q) => ({
+		id: q.id, state: q.state, space: NAME_RE.test(q.space ?? "") ? q.space : null, machine: NAME_RE.test(q.machine) ? name(q.machine) : null,
+		pane: TERMINAL_RE.test(q.pane) && NAME_RE.test(q.machine) ? `${q.machine === set.local ? "" : `${q.machine}/`}${q.pane}` : null,
+		class: Object.hasOwn(GROUP, shownAnswer(q)?.class ?? "") ? shownAnswer(q).class : null,
+		asked_at: new Date(q.askedAt).toISOString(), unread: q.unread,
+	});
+	const at = Date.parse(last?.at ?? ""), unknown = !last ? (damaged ? "cannot be read" : "no reading") : !store.listed ? "cannot be read" : !at ? "no time" : null;
+	return { v: 1, last_pass: at ? new Date(at).toISOString() : null, unknown, doubt,
+		questions: unknown ? null : open.map(asked).sort((a, b) => a.asked_at.localeCompare(b.asked_at)) };
+}
+
+/**
+ * Counts by state, the open questions by stored answer, the last pass, the bad records and the damage of the store.
+ * `unknown` says why there is no count (else null); each count is null then, not zero.
+ */
 export function status({ env = process.env } = {}) {
 	const store = new Store(stateRoot(env), { input: defaultDir(env) });
 	const counts = { open: 0, closed: 0, lost: 0 };
@@ -1250,19 +1371,20 @@ export function status({ env = process.env } = {}) {
 		if (q.state === "open") openByAnswer[shownAnswer(q)?.answer ?? "none"] += 1;
 	}
 	const lines = store.journalLines();
-	const last = [...lines].reverse().find((l) => l.event === "pass") ?? null;
-	const machines = store.machines();
+	const lastPass = store.lastPass(lines), machines = store.machines(), unknown = store.unknown(lastPass);
+	const known = (value) => (unknown ? null : value);
 	return {
 		root: store.root,
-		questions: counts,
-		openByAnswer,
-		lastPass: last ? storedPass(last) : null,
+		unknown,
+		questions: known(counts),
+		openByAnswer: known(openByAnswer),
+		lastPass,
 		// The setting errors of now (a status needs no pass to show them).
 		settingError: settingState(env, store.root).error,
-		badRecords: lines.filter((l) => l.event === "bad-record").length,
-		badStoreFiles: store.badFiles.length + store.movedBadFiles(),
+		badRecords: known(lines.filter((l) => l.event === "bad-record").length),
+		badStoreFiles: known(store.badFiles.length + store.movedBadFiles()),
 		machines,
-		wouldSends: lines.filter((l) => l.event === "would").length,
+		wouldSends: known(lines.filter((l) => l.event === "would").length),
 		storeDamage: store.lockDamage(),
 	};
 }

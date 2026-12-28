@@ -40,7 +40,7 @@ Warning: Close all Claude Code sessions before `adopt`, `login` or `use`. A runn
 
 ## Commands
 
-Use [`tenant-pi account`](accounts.md) to change the live login and Herdr Role models together. The separate commands below do not change the model table.
+Use [`tenant-pi account`](accounts.md) to change the live login and Herdr Role models together. With `--sync` at the end, it also does so [on each connected machine](accounts.md#run-the-command-on-each-connected-machine). The separate commands below do not change the model table and have no `--sync`.
 
 Install the account command links from the kit root:
 
@@ -205,16 +205,18 @@ The commands refuse links and folders that other users can write.
 
 With a store, the Pi operations footer and the Claude Code status line show each logged-in slot on a row of its own: `Claude1`, `Claude2` and `Claude3` (short forms `CL1`, `CL2`, `CL3`), one below the other, after the Codex row and before Copilot. A `*` marks the slot of the live login. When the row budget cannot hold one row for each slot, or the shared row shows an alert that the separate rows hide, the slots share one Claude row again. A shared row that is too wide for the terminal continues on the next row; see [Quota rows](ops-footer.md#quota-rows).
 
-- The status lines identify the live slot from account IDs in `.claude.json`. Rendering does not read a Claude login.
+- The status lines identify the live slot from account IDs in `.claude.json`. On macOS, only a background poll reads the login. It saves an `expired` flag with the reading, not the login. On file-only systems, the status lines check the expiry in the saved `.credentials.json` locally.
 - Each poll reads each enabled login at most once. A Keychain refusal shows a meter error until the next poll or manual refresh. During recovery, the footers show one Claude error row.
 - The live slot reads the live login, as the meter does with no store.
 - Each non-active slot reads its slot folder.
 - Each slot has its own shared reading, `~/.cache/claude-pi-footer/usage-<slot>.json`, with the claim rule of the [shared reading](anthropic-usage.md#shared-reading). So a reading of one account never shows under the label of another. <!-- edition:full-line -->
 - The file of a slot keeps `account`, a short hash of the account id of the reading. A reading with another hash is not used. So after `login` of another account into a slot, the old reading does not show.
-- The kit sends no OAuth refresh request. When the token of a non-active slot is past expiry, the meter starts `CLAUDE_CONFIG_DIR=<slot folder> claude auth status` and does not wait for it. The next refresh reads the new token. The program gets SIGTERM after 20 seconds and SIGKILL 2 seconds later.
-- The renewal runs at most once per hour of the clock for each slot, for every client. The claim is the exclusive create of `~/.cache/claude-pi-footer/renew-<slot>-<period>.json`. The claim of an earlier period is removed.
-- The meter never renews the slot that the state names active: that would rotate the refresh token of the live login.
-- When the token stays expired, the row shows the last reading as `unknown`, up to one day. The quota group shows the oldest reading as stale.
+- The kit never renews a login and sends no OAuth refresh request. A saved slot login that is not live and past its expiry (no valid access token, or no future `expiresAt`) is expired.
+- An expired slot with a fresh reading shows that reading as `ok`, with no mark. A reading is fresh while it is younger than two poll periods and 5 minutes. Both the Pi footer and the Claude Code status line share the default `pollSeconds` of 3600 (`DEFAULT_POLL_SECONDS` in `shared/claude-accounts.mjs`).
+- An expired slot with no fresh reading shows its last good reading with the dim mark `login expired`, up to one day. With no reading, the mark stands alone: `Claude2 login expired`. The row never shows `✗ error` and does not count for the `stale` mark of the quota group. The quota group shows `stale` only when a reading without the `login expired` mark is old. `/ops-footer report` shows the mark in its `LIMITS` and `ANTHROPIC` sections.
+- The Pi footer and both status lines use the same freshness rule, `freshReading` in `shared/claude-accounts.mjs`.
+- To renew an expired slot, start its slot command (`claude1`, `claude2` or `claude3`) once. Claude Code renews its own login in the slot folder. The next refresh of the meter reads the new token.
+- Old `renew-*.json` files in `~/.cache/claude-pi-footer/` from an earlier kit are no longer read.
 - In the status line, the `7d` chip of the running session goes on the row of the live slot only when the session started at or after `switchedAt`. The start is the time now minus `cost.total_duration_ms` of the status line JSON.
 - A session that started before the last switch can still use the old account. Then the live row shows the slot's own reading, as the other slot does, and the chips of that session are not cached. With no `cost.total_duration_ms`, every row uses the slot's own reading.
 
@@ -231,7 +233,7 @@ The meter in Pi uses only the Claude Code login with a store. The Pi `anthropic`
 | `cost.total_duration_ms` counts from the start of the process, also for a resumed session | Not verified |
 | The reading of one account stays under its own label after a switch | Verified with a fixture test and an injected fetch |
 | A live swap in a running Claude Code session | Not verified |
-| `claude auth status` renews an expired token in a slot folder | Not verified |
+| An expired slot shows `login expired` and no error; a fresh reading shows as `ok` | Verified with a fixture test (Pi footer and status line) |
 | `claude auth login` in an empty private folder | Not verified |
 | Keychain service names and read order | Verified with Claude Code 2.1.348 and a fake `security` on macOS 27.3 |
 | Keychain switches, status and both launchers | Verified over SSH with a temporary Keychain, fake logins and a fake `claude` |

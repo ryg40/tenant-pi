@@ -81,6 +81,7 @@ Storage and export use issue records #3 and #4.
 7. Values are plain text on one line: no HTML, no Markdown, no line breaks.
 8. Ids match `[a-z0-9][a-z0-9-]{0,63}` and are unique in the whole brief. Reuse the id of a record that continues.
 9. Keep the default view short. Position, changes, active items, approval gates, critical unknowns, the recommended path title, objective and next action, and the alternative titles: at most 400 words together.
+10. Write your own text in plain language (ISO 24495-1:2023): clear on the first read, with only what the reader needs.
 
 ## Record fields
 

@@ -19,8 +19,9 @@ Set `S` to the absolute `scripts` directory beside the loaded `SKILL.md`, includ
 
 A role is an order of preference, not a set of limits. Each role prompt starts
 with "The task has priority", then gives its methods in order, with a fallback
-for each. `spawn.py` removes no tool unless you add `--strict`, with one
-exception: the desktop tools.
+for each. `spawn.py` removes no tool unless you add `--strict`, with two
+exceptions: the desktop tools and the tools of "Smaller session starts"
+(section 3).
 
 The read roles (`researcher`, `scout`, `reviewer`) start without the desktop
 tools of the computer-use modules. Pi gets `--exclude-tools computer_use_*`
@@ -37,9 +38,9 @@ A task that needs the desktop in a read role keeps the tools in this way:
 
 - pi: add native arguments after `--`. A later `--exclude-tools` replaces the
   earlier list (source reading of the Pi 1.4.0 argument parser), so
-  `-- --exclude-tools ''` keeps every tool, and `-- --exclude-tools edit,write`
+  `-- --exclude-tools ''` keeps the desktop tools, and `-- --exclude-tools edit,write`
   keeps the desktop tools under `--strict`.
-- Claude Code: start a `worker` pane instead. Not verified: whether a later `--disallowedTools` replaces the earlier one. <!-- edition:full-line -->
+- Claude Code: start a `worker` pane instead. A later `--disallowedTools` adds to the earlier one and gives no tool back. <!-- edition:full-line -->
 
 The `researcher` and the `scout` are both context gatherers with the same tools.
 The `researcher` starts with the web. The `scout` starts with the local machine,
@@ -380,6 +381,32 @@ of the new pane, so the agent and each command that it runs inherit them.
 `OPENVIKING_RECALL_COMPRESS=off` turns the recall compressor of the memory
 plugin off, so a task session makes no compressor model call.
 
+### Smaller session starts
+
+`spawn.py`, and each program that starts panes with its command builder, leaves out what a session pays for at each
+start and the kit does not use. A session that you start by hand keeps everything, unless its shell already has these
+variables, for example a shell inside a pane of the kit.
+
+| Harness | Left out | Get it back for one launch |
+| --- | --- | --- |
+| Claude Code | The tools `Workflow`, `ReportFindings` and `ListAgents`; in task roles also `ScheduleWakeup` | Native arguments `-- --disallowedTools ''`. Your list replaces this one; the desktop tools and `--strict` keep their limits | <!-- edition:full-line -->
+| Claude Code | The claude.ai connectors, such as Gmail, Drive and Calendar | `ENABLE_CLAUDEAI_MCP_SERVERS=` (empty) before the command | <!-- edition:full-line -->
+| Claude Code | Skill descriptions above 12,000 characters in total. Each skill keeps its name | `SLASH_COMMAND_TOOL_CHAR_BUDGET=` (empty), or a larger number | <!-- edition:full-line -->
+| Pi | OpenViking tools other than `find`, `search`, `read` and `rule_search`; a coordinator also keeps `remember` and `forget` | `OPENVIKING_PI_TOOLS=` (empty), or your own list |
+
+The variables come from the environment of the command that starts the pane. `herdr_spawn` has only the environment of
+your Pi session, so set a variable with the command:
+
+```bash
+OPENVIKING_PI_TOOLS= python3 $S/spawn.py --harness pi --role worker --cwd "$PWD"
+```
+
+A value that you set wins, also an empty one. The next pane gets it only when it has the same harness, or when the
+harness between them carries the variable; else set it again. Only a value equal to one of the kit counts
+as not set, because each pane of the kit carries one. `herdr-role-set` reads the environment of the Herdr app, not the
+one of your shell.
+To switch a variable of Claude Code off for all sessions, set it in `env` of its `settings.json`: that value beats the launch. <!-- edition:full-line -->
+
 ## 3a. In a pane of the Herdr app
 
 The Herdr app (`herdr-app`) keeps each pane as a terminal of herdr-core, and
@@ -411,7 +438,9 @@ hc attach my-coordinator
 `$SHELL -ic` gives Pi the `PATH` of a terminal that you open, and
 `~/.local/bin/pi` is the kit launcher. `hc attach` detaches with `Ctrl+\`.
 The Pi in that terminal uses this skill as in a pane of the app: in a new
-space, `init.py` makes the first caller its coordinator. Without the app, the
+space, `init.py` makes the first caller its coordinator. In a pane whose
+`where` label names the first tab, the session start does this by itself
+(`LAYOUT.md`, "Session start"). Without the app, the
 labels for tabs and splits have no effect.
 
 On the `hc run` path the inputs, the name, the role prompt and the output line
@@ -459,6 +488,7 @@ are the same. These points differ:
 - These scripts act only on a local, live terminal (no address with `/`).
   `ask.py` sends each prompt once, with `hc send --wait`.
   For `agy`, it uses `hc send` and follows the transcript. <!-- edition:full-line -->
+  Before each send to Claude Code it reads the screen: with an open panel it types nothing and gives `NOT SENT:` and exit `4`, because `herdr-core` reports `done` and the Enter of the send would choose an answer of the panel. <!-- edition:full-line -->
   With `--task` (the send of a
   ledger task), it uses a plain `hc send`, writes the send receipt at once and
   then waits with `hc wait`, which waits for the turn of that send. A message to you
@@ -538,7 +568,8 @@ It has a picture of the Herdr app. <!-- edition:full-line -->
   `more than one possible coordinator`. A Pi session with no saved record has
   unknown tokens (`null`), so Start does not hand it off automatically (it can
   still receive a role-models notice when it is the sole fallback candidate).
-  A first-tab coordinator with no coordinator record must run `init.py` before
+  A first-tab session gets its coordinator record at its start
+  (`LAYOUT.md`, "Session start"). One without a record must run `init.py` before
   `handoff.py`; `/handoff_coordinator` instructs this step. When one or more
   task roles are set, the last argument is `roles=<role>:<harness>:<model>[:<thinking>],...`: the
   `spawn.py` inputs of researcher, worker and reviewer, in this order, for each
@@ -621,9 +652,9 @@ It has a picture of the Herdr app. <!-- edition:full-line -->
   `a handoff command is already in the input`, exit `0`. So a second Start
   adds no second command.
 - The stage also types nothing when the read is not `complete`, the screen is
-  empty, the screen shows no input box, or a rule of the box holds the scroll
-  marker of the Pi editor (`↑ 2 more` or `↓ 2 more`: rows of the input out of
-  view). Then the skip reason tells the owner to look at the input or to type
+  empty, the screen shows no input box or an open panel, or a rule of the box
+  holds the scroll marker of the Pi editor (`↑ 2 more` or `↓ 2 more`: rows of
+  the input out of view). Then the skip reason tells the owner to look at the input or to type
   the command, and gives the command. Exit `0`.
 - The stage waits at most 15 seconds. A failed stage is exit `1` with a line
   that starts with `handoff not staged:`, and nothing is typed. After the
@@ -676,15 +707,25 @@ It has a picture of the Herdr app. <!-- edition:full-line -->
   result file from the detached child. The send runs in a background terminal
   of `herdr-core` (see below), with the files
   `<state>/role-set/notice-send-<run id>.json` and `notice-job-<run id>.json`
-  (the child removes the job file when it reads it; result files older than
+  (the child deletes the job file before it sends, and sends nothing when it
+  cannot; result files older than
   7 days go at a later send), `--if idle` for `idle` and never `--force`. In the
-  fallback in the run, a send that fails is a skip line and exit `0`. The line
+  fallback in the run, a send that is refused, fails or has an unknown outcome
+  is a skip line on stderr (`role models notice not sent: ...` or `role models
+  notice unknown: ...`) and exit `0`. The line
   is `{"version":1,"action":"role_models","terminal":"<address>","ok":true,"pending":true,"result":"<path>"}`
   (no `pending` and `result` in the fallback), it does not count in `done`, and
   `times` has `notice`. The record `<state>/role-set/notice-last.json` (mode
   600) keeps the address, the roles value, the coordinator program PID and the
   terminal PID; a later Start with the same four values sends no notice while
-  that entry is still the newest role models source of the coordinator. When a
+  that entry is still the newest role models source of the coordinator. It
+  prints
+  `{"version":1,"action":"role_models","terminal":"<address>","ok":true,"skipped":"already_sent","outcome":"<ok|unknown>"}`
+  instead: `ok` is the state of this Start, `outcome` is the outcome of the
+  earlier send, and there is no `result` to wait for. Two Starts at once with the same choices
+  send one line: a Start checks the record again under its lock when it
+  writes its entry, and a new equal entry of another Start gives the same
+  line. A dry run prints no such line. When a
   later role models line in the transcript of a Pi coordinator
   gives another choice, or its transcript cannot be read, the same Start sends
   the notice again and writes the entry again.
@@ -707,14 +748,30 @@ It has a picture of the Herdr app. <!-- edition:full-line -->
   parent writes the entry before it starts the background send, and the job
   carries the id of the send. The key `older` of the entry holds the earlier
   sends of the same process and terminal, the newest first: at most 8 with a
-  coordinator choice and 8 without one. When the child ends with a known
-  `not_delivered` outcome (a refused recheck, or `hc send` reports
-  `not_delivered`), it removes its own send by the id, wherever it stands,
+  coordinator choice and 8 without one. When the child ends with
+  `not_delivered` or `error` (a refused recheck, an open panel of the coordinator
+  program on the screen, a refusal of `hc send`, or an `hc` that did not start), nothing was typed or the panel
+  took the line: the child removes its own send by the id, wherever it stands,
   before it writes the result file. The newest send that is left is in force
   again, with its time, and the next Start can send
-  the notice. An `ok`, `error` or unknown outcome keeps the entry, and a pending
-  send keeps it until the child ends. When the background terminal does not
-  start, the parent keeps the entry only after a delivered synchronous send.
+  the notice. An `ok` or `unknown` outcome keeps the entry and goes
+  into its key `outcome`, and a pending send keeps the entry until the child
+  ends. An entry with no `outcome` (a pending send, or an entry of an earlier
+  version) counts as `unknown`. `unknown` means that the line can have arrived,
+  so the next Start does not send it again: `herdr-core` saw no turn in 5
+  seconds (a turn can start late), `hc send` gave no boolean `started` (also
+  with a panel on the screen), it timed out, or it failed with no refusal that
+  proves that nothing was typed. A refusal is the exact pair of kind and exit
+  code. An exception or Ctrl-C after a synchronous send began gives `unknown` too.
+  `error` means that `hc send` certainly typed nothing, for example
+  `draft_held`. When the background terminal does not
+  start, the parent keeps the entry only after a synchronous send with the
+  outcome `ok` or `unknown`. The child or the parent that deletes the job file
+  owns the send, so a lost reply of `hc run` never gives two sends. A child
+  that cannot delete it writes the result `not_delivered`, then looks for the
+  job file again. While that file is there, the child removes the entry. When
+  it is gone, the parent has the send or removes the entry.
+  When a panel of Claude Code is already open in the coordinator, the parent writes no entry and starts no send: the run ends with `ok: false`, and `error` says to close the panel and press Start again. <!-- edition:full-line -->
   Each change of the record holds the lock `<state>/role-set/notice-last.lock`.
   A run that does not get the lock in 2 seconds goes on and leaves the record
   as it is: a new notice still goes out with no entry, and a failed send keeps
@@ -726,11 +783,8 @@ It has a picture of the Herdr app. <!-- edition:full-line -->
   `[Herdr app Start]` for the owner to copy and paste into a live coordinator,
   or `null` when no task role is set. It depends only on the role choices:
   it is present also with no live coordinator, with a planned handoff, or when
-  the notice record holds an equal send. A role models line counts only in a message
-  of the owner (typed or pasted), from `herdr-role-set`, or as the section
-  "Role models of the owner" of the handoff file that started the session; a
-  line in tool output, a quoted example, another file or a web page does not
-  count.
+  the notice record holds an equal send. `SKILL.md`, "Role models of
+  the owner", says which role models lines count.
 - `spawn.py` checks the role models for each researcher, scout, worker and
   reviewer that a coordinator pane starts (a pane with a coordinator record).
   It collects three sources, and the newest by time wins:
@@ -740,19 +794,16 @@ It has a picture of the Herdr app. <!-- edition:full-line -->
     The line
     starts a line of a message of the owner or of `herdr-role-set`, outside a
     fenced code block and a block quote. A message of another agent pane
-    (`<hc from=...>`), a tool result, a hook or SDK prompt does not count. A
-    forwarded block inside a message of the owner, for example after a draft,
-    does not count either. A forwarded block starts at an opener that
-    herdr-core types: `<hc from="...">`, or `<hc>` and the address of a child
-    pane (`<hc>t7 worker exited ...`). It ends at its `</hc>` in the same
-    message. Each other `<hc>` or `<hc ...>` is text. Only the tags give the
-    end of a block: each opener inside a block needs its own `</hc>` first,
-    also in an example. An opener with no end is text. An opener inside a
-    fence, a block quote or an inline code span of the owner is text too. An
-    inline code span counts only when its opening and closing backticks are
-    on the line of the opener. The lines after such text count as usual. Each
-    line end of Python ends a line (also U+2028), and `ask.py` quotes a role
-    models line at each of them.
+    (`<hc from=...>`), a tool result, a hook or SDK prompt does not count,
+    nor does a message that starts with `<`, except a paste.
+    In a message of the owner, only the text before the first message of an
+    agent counts. That starts at the first `<hc from="...">`, or `<hc>` and
+    the address of a child pane (`<hc>t7 worker exited ...`), with an `</hc>`
+    somewhere after it, also in a fence, a block quote or a code span. The
+    owner sends a role models line that comes after it, also after an example
+    of such a message, in a separate message. Each other `<hc>` or `<hc ...>`
+    is text. Each line end of Python ends a line (also U+2028), and `ask.py`
+    quotes a role models line at each of them.
   - The section "Role models of the owner" of the handoff file in the record of
     the caller, at the time of the record. `handoff.py` gives the file to
     `spawn.py` as `--handoff-file` when it starts the new coordinator. The text
@@ -766,8 +817,9 @@ It has a picture of the Herdr app. <!-- edition:full-line -->
   (section "Coordinator handoff"). The researcher choice also applies to the scout. Without `--model`,
   the role models give the model and the thinking level before `models.json`.
   The check compares the exact model ID after the usual resolution (harness,
-  account, model, thinking level): pass the ID of the role models or no
-  `--model`.
+  account, model, thinking level): pass the ID of the role models. Do not
+  leave `--model` out for this: a choice that `spawn.py` cannot see then gives
+  the local default with no refusal.
   `spawn.py` maps a Claude alias only through the model table: with a table row that has `opus`, `opus` is that row; else `opus` differs from `claude-opus-5-6`. <!-- edition:full-line -->
   A Pi short name that `pi --list-models` resolves to the
   same ID is the same.
@@ -817,13 +869,15 @@ It has a picture of the Herdr app. <!-- edition:full-line -->
   message with `hc send` (`--if idle` for `idle`) and does not wait for the
   turn. The launch line of an `agy` pane reports the outcome and has two
   more keys: `role_prompt` (the file, as in `spawn.py`) and
-  `first_message` (`"sent"`: delivered, the turn is not confirmed; or `"not
-  sent"`). A `"not sent"` line also has `first_message_error` (for example a
+  `first_message` (`"sent"`: delivered, the turn is not confirmed; `"not
+  sent"`; or `"unknown"`: the message can have arrived, for example after a
+  timeout). A `"not sent"` or `"unknown"` line also has `first_message_error` (for example a
   startup question, no ready status in 90 seconds with what the terminal
   runs, a failed send, or a run that stopped first). The line keeps
   `ok: true` and the terminal address, and the run goes on. Check
   `first_message` before a task goes to the pane: for `"not sent"`, read
-  the terminal and send the first message by hand if it is needed.
+  the terminal and send the first message by hand if it is needed; for
+  `"unknown"`, look first whether the message is in the terminal.
 - In the full edition, `herdr-role-set` checks the space's separate `agy_skip.py`
   settings for task and coordinator launches on `core`. Each enabled launch
   uses the rules of `spawn.py` (section 3b): `--dangerously-skip-permissions` and session-only
@@ -1128,7 +1182,7 @@ It has a picture of the Herdr app. <!-- edition:full-line -->
 
 A hook gives each input of a coordinator pane to `duty.py word`, which writes a note: a row of the kind `word` with `auto`. It says that the text came in at the prompt, not who wrote it. The coordinator asks the owner, or reads the transcript, before it uses a note as an approval. `close` refuses a note, and a row that `sort` makes from it, as a proof. A note takes no task and no next step: sort it first, then give the new row to the task. A word that the coordinator adds with `duty.py add --kind word` is a proof.
 
-An input that is one forwarded `<hc>` message or one notice gives no note. In doubt, for example with two messages or a message that quotes its own tag, the whole input is the note. No hook changes or blocks an input.
+An input that is one forwarded `<hc>` message or one notice gives no note. In doubt, for example with two messages or a message that quotes its own closing tag, the whole input is the note. A draft that starts with a literal opener, with a forwarded message behind it, looks like one message and gives no note. No hook changes or blocks an input.
 
 The hooks of Claude Code and agy leave when the script has proved its terminal and has the input, and 0.8 seconds after the start of Node at the latest. <!-- edition:full-line -->
 
@@ -1146,10 +1200,12 @@ A note holds the text as typed, also a secret, in the ledger file (mode `0600`).
 
 In the full edition, `handoff.py` starts an `agy` successor through `spawn.py --role coordinator`. Only the coordinator setting of its space applies (section 3b). <!-- edition:full-line -->
 
+Context limit: when `~/.config/herdr-skill/handoff.json` holds `{"coordinator_tokens": <tokens>}`, a check at each turn end orders a coordinator at or above that size to hand off. That order is the request of the owner: finish the step in work, not the whole task, then do the steps below one time, with no question. Do not wait for an answer of the owner or for another pane: the question goes into the handoff file, and the open wait stays in the ledger. Finish a release step that already changes something (a merge, a push, an upload, an installation), and write its result and the next release step into the handoff file. Without the file `handoff.json`, no check runs.
+
 A handoff transfers coordinator ownership only and closes the old pane after a confirmed handoff; use a worker pane for delegated edits and a reviewer pane for review. To hand your work to the next coordinator session, use the command `/handoff_coordinator`, or do these steps in this order:
 
 1. Run `python3 $S/handoff.py --check-caller` before all other preparation. It uses the same caller check as the transfer. On success it prints `role=coordinator` and the default harness. It starts or writes nothing. On exit 0 (`role=coordinator`), continue. On exit 2 with `role=none` (no coordinator record yet), continue; step 3 runs `init.py`. On exit 10 (a task role), stop at once: write no file and close no pane. On any other exit, stop and report its line.
-2. Write the handoff file (state of the work, open items, files, decisions) at a path agreed with the user.
+2. Write the handoff file (state of the work, open items, files, decisions) at a path agreed with the user. For a handoff at the context limit, use the session folder of the work.
 3. Run `python3 $S/init.py` only when your pane has no coordinator record (`role=none`).
 4. Run the transfer one time:
 
@@ -1158,6 +1214,8 @@ python3 $S/handoff.py --file <handoff.md> [--harness pi] [--account 1|2|3] [--mo
 ```
 
 In the full edition, `--harness` also takes `claude` and `agy`. <!-- edition:full-line -->
+
+Before a handoff in the Herdr app, you can print the state card: `python3 $S/state_card.py --parts <file> > <session folder>/CARD.md`. A program reads there what is open and what limits it; `state_card.py --help` describes `--parts`. The card is a trial and no part of the handoff: still write the handoff file in full.
 
 In Pi, run it in `bash`, in the foreground. Give the bash tool no `timeout` argument, and do not abort the call: an abort or a tool timeout kills `handoff.py` before its cleanup. The `--timeout` of the script is a different setting.
 In Claude Code, run it with `run_in_background: true`, because the wait can pass the 10-minute limit of a foreground call. <!-- edition:full-line -->
@@ -1176,7 +1234,7 @@ While the handoff is pending, the following commands refuse changes:
 | 1 | `init.py`, `close.py`, `free_review.py` changes |
 | 2 | `spawn.py`, `handoff.py` (including `--check-caller`), `ask.py` sends and `role_set.py` changes |
 | 2 | The agy permission switches and answers of the full edition | <!-- edition:full-line -->
-| 2 | `duty.py`, except `list` |
+| 2 | `duty.py`, except `list` and `newest` |
 | 5 | `watch.py --register` |
 
 Use the read-only recovery command below. The guard does not block `watch.py --collect` or a wait without a send.
@@ -1294,6 +1352,8 @@ Without `HC_SOCKET` or `HC_TERMINAL_SOCKET`, recovery uses the saved socket path
 A manual close requires a fresh identity check. Check the old pane for jobs and unanswered questions first.
 
 After commitment, the driver removes the core label `skill.handoff` and then the record field `handoff_attempt` before sending work.
+On Herdr 1 it removes the record field only after a proven delivery. Until then only the process that accepted has the authority: another process in that pane, also a new start of its agent, gets `Cannot verify the handoff`.
+A Herdr 1 attempt from before the script saved start times keeps a recorded delivery as `proven` in `--reconcile`. It gives no right to send, to own the work or to close a pane.
 A cleanup warning does not cancel the transfer. A tagged successor needs the attempt, marker and journal for its first check.
 That check writes the attempt ID as `handoff_committed` into its record. When the attempt file or the journal is gone later (an archive), this field keeps its authority. A pending candidate never gets this field.
 If a script cannot verify the handoff, stop. Restore the original files at their original paths from the archive or backup.
@@ -1321,7 +1381,7 @@ A local command that the owner types in the new Claude Code pane can take the wo
 - The pane was idle at each look, for at least 30 seconds after that answer, and its turn count did not change.
 - A complete read of the screen shows an empty input box.
 
-Then the script saves `resend` in the attempt and runs `ask.py` one more time with the same request. That run checks the transcript, the idle state and the input box again before it types. There is no third send. Each other result stays uncertain and is never repeated. A send on Herdr 1, to Pi or to agy never gives `not delivered`.
+Then the script saves `resend` in the attempt and runs `ask.py` one more time with the same request. That run checks the transcript, the idle state and the input box again before it types. There is no third send. While a panel is open in the new Claude Code pane, `ask.py` types nothing. Only the first send of the work prompt on herdr-core waits until its time limit for the panel to close. Then it makes all checks and sends, but only when the turn count is readable and the same as before the wait. The start prompt, the second send and each send on Herdr 1 do not wait. When the panel stays open or the send does not wait, this send fails with nothing typed: before the acceptance the handoff ends as not accepted, and for the work prompt it records an uncertain send and does not send again. Each other result stays uncertain and is never repeated. A send on Herdr 1, to Pi or to agy never gives `not delivered`.
 
 #### Recover a missing work prompt
 
@@ -1396,7 +1456,12 @@ A change detected before commitment stops the transfer. A later detected change 
 
 The same scripts refuse retired callers with the same exits. Only the handoff driver can send the committed work request.
 On Herdr 1 the script saves a `.retired` marker beside the old pane record before removing that record.
-It clears the marker only after verified rollback or `pane_not_found`.
+It clears the marker only after `pane_not_found`, a verified rollback, or the return of the work to the old pane.
+The last read before the acceptance write and before the marker checks that the process that accepted still runs in the new pane.
+When a failure is known to come before the work prompt was typed, the script removes the `.commit` marker (exit 6) and rolls back. Such a failure is a refusal by `ask.py`, an `ask.py` that did not start, or a failed write of the attempt before the send.
+Without proof that the marker is gone, the transfer stands (exit 7 or 11).
+After a good start, a rollback closes the new pane only with proof that it still has the process that was started. A stopped process is such a proof. A changed process or a failed lookup is not: the pane stays open and owns no work.
+In each rollback the old pane gets its work back, and the script names the next step.
 If the marker remains after a crash, inspect both panes and the attempt before any action.
 A stop between the marker and the record removal leaves the marker on a pane that still owns the work.
 Then `--reconcile` shows `not committed`. It names the `rm` command of the marker only after a proven end of the `handoff.py` process: the recorded process of this host is gone or has another start time, or the machine started again. After that end it reads the commitment, the old record and the marker again, and names the command only when all three still hold. Run it after the candidate check.
@@ -1406,7 +1471,7 @@ When the attempt changed during the report, run `--reconcile` again.
 
 On herdr-core (a pane of the Herdr app) the steps and the exits are the same, with these points:
 
-- Checks: your local app terminal needs a valid coordinator record for its space and the explicit label `skill.role=coordinator`. Run `init.py` for a new first-tab coordinator. A missing label blocks handoff even if a local coordinator record exists.
+- Checks: your local app terminal needs a valid coordinator record for its space and the explicit label `skill.role=coordinator`. The start of a first-tab session sets both; run `init.py` when they are missing. A missing label blocks handoff even if a local coordinator record exists.
 - Panes: the section lists the live local terminals of your space that are not you and no coordinator, and that host an agent or have a valid record. When the list of the core fails, exit 2 and nothing starts.
 - Start: the new coordinator goes into your tab. The first coordinator of a space has no name, so it counts as number 1: the new one is `<project>-coordinator-2`, then `-3`.
 - Start: the new coordinator gets the label `herdr.split=down`, so its pane appears below yours.
@@ -1426,7 +1491,7 @@ On herdr-core (a pane of the Herdr app) the steps and the exits are the same, wi
 - Ordinary closure lets the running agent use its exit hooks. A failed kill permits another attempt only after a fresh identity check. On Linux, a verified retry helper with no jobs waits up to 60 seconds for the sender to exit. If it cannot verify exit, it does not kill. Live harness cleanup may end the helper.
 - To show a pane to the user, use `hc read <address>` in place of `herdr agent read`.
 
-The command closes your own pane after a confirmed handoff; do not close it yourself. No later turn follows, so before you run it, close each task pane that is done and whose result you have (`python3 $S/close.py <name>`), except a pane that the user said to keep ("leave open", "HITL" or "I'll review"). When the state check of `dummies` shows `log: on`, add the page entry of your session before the run, as `dummies/LOG.md` says. Leave open ledger waits for the successor. To stop a wait permanently, run `python3 $S/watch.py --stop <key>` instead of killing the background process. On Herdr 1, list open waits for the successor to resume with `ask.py <pane-id> --wait-only`. Your last message before the close is a short report in the active report format, with its Next block.
+The command closes your own pane after a confirmed handoff; do not close it yourself. No later turn follows, so before you run it, close each task pane that is done and whose result you have (`python3 $S/close.py <name>`), except a pane that the user said to keep ("leave open", "HITL" or "I'll review"). When the state check of `dummies` shows `log: on`, add the log entry of your session before the run, as `dummies/LOG.md` says. Leave open ledger waits for the successor. To stop a wait permanently, run `python3 $S/watch.py --stop <key>` instead of killing the background process. On Herdr 1, list open waits for the successor to resume with `ask.py <pane-id> --wait-only`. Your last message before the close is a short report in the active report format, with its Next block.
 
 | Exit of `handoff.py` | Meaning | What to do |
 | --- | --- | --- |
@@ -1435,7 +1500,7 @@ The command closes your own pane after a confirmed handoff; do not close it your
 | 3 | Launch timed out, failed or gave no verified pane. | Run `--reconcile` before taking action. |
 | 4 | Startup question | Show the captured question. The script attempts to close the unaccepted pane. |
 | 5 | No acceptance. `ask.py` reports a missing transcript, a draft hold or send timeout, no turn, no marker, a busy turn or ambiguous evidence. | Check the rollback result. Never send either prompt by hand. |
-| 6 | The attempt record, exclusion or the acceptance record failed. No work prompt went out. | Inspect candidate rollback and old-role restoration before continuing. |
+| 6 | The attempt record, exclusion or the acceptance record failed, or on Herdr 1 a step failed before the work prompt was typed. No work prompt went out. | Inspect candidate rollback and old-role restoration before continuing. |
 | 7 | A local step failed after publication, or the script could not verify the marker. | The old pane stays open. Check `commitment` with `--reconcile`. Never repeat an uncertain send. |
 | 8 | After delivery or during `--adopt`, the script kept the old pane for recovery or could not confirm closure. | Inspect the successor, journal, jobs and questions. Do not retry the send. |
 | 9 | The job scan is unknown or unsupported, or long commands still run. Nothing started. | Check platform support and job visibility. Wait for known jobs or stop them on purpose. |
@@ -1449,7 +1514,7 @@ The exits of `spawn.py`:
 | 0 | The agent is ready | Send the task. |
 | 2 | An input is not valid, for example no model from the request or `models.json`. Nothing was started | Read the message. Correct the input: for a missing model, ask the user for one. |
 | 2 | In the full edition also: `agy` is not in `PATH`. The no-model case applies to `pi` and `claude`. Nothing was started | Read the message. | <!-- edition:full-line -->
-| 5 | The inputs, or a native model, provider, thinking or effort argument after `--`, differ from the role models of the owner in force for the calling coordinator (section 3a, "Role set launch"). The one error line names the exact inputs in force and their source. Nothing was started | Start the pane with those exact inputs, or leave `--model` and `--thinking` out. Only when the owner chose other inputs for this task or this role, run it again with `--owner-word "<the words of the owner>"`. |
+| 5 | The inputs, or a native model, provider, thinking or effort argument after `--`, differ from the role models of the owner in force for the calling coordinator (section 3a, "Role set launch"). The one error line names the exact inputs in force and their source. Nothing was started | Follow `SKILL.md`, "Role models of the owner". |
 | 5 | In the full edition, for Claude also `--settings` after `--` | As above. | <!-- edition:full-line -->
 | 4 | The agent stopped at a startup question, for example folder trust. The standard error ends with the screen of the new pane, at most 1500 characters, under a line that names the read command | Show the question to the user. Wait for the decision. When the screen text is missing, read it with `herdr agent read <pane-id> --source visible`, in the Herdr app `hc read <address>`. |
 | 1 | The start failed | Read the error. |
@@ -1476,6 +1541,63 @@ Without an entry, a strict Claude researcher has no web tool. The role also excl
 
 The agy harness (the Antigravity CLI) has its own file: [AGY.md](AGY.md).
 <!-- /edition:full -->
+
+## 3c. Move a session from Herdr 1 into herdr-core
+
+`move.py` ends the agent in a Herdr 1 pane and starts the same session in a
+terminal of herdr-core. Run it from another pane or from any shell of the same
+computer. Move only a pane that the user names.
+
+1. Print the plan. This changes nothing:
+
+   ```bash
+   python3 $S/move.py <pane> [--space <name>]
+   ```
+
+   Give `--space` only when the user names a space. `hc` is the command of
+   herdr-core, not a space.
+
+2. Read the plan. The line `ends:` names the background jobs that end with the
+   agent. Stop here when such a job must finish first. The line cannot show work
+   inside the agent process, such as its own helper tasks and timers: ask the user when the
+   session can have some. Read each `note:` line too.
+3. Run the same command with `--go`.
+4. In the new terminal, start each open wait again. The output gives each
+   command, and says below it whether the task was delivered. A delivered task:
+   never send it again. When the delivery is not proven, read the pane first.
+
+Move the coordinator before its task panes. Each task pane then gets it as its
+coordinator.
+
+Do not type in the old pane during step 3. `move.py` reads the status and the
+input box as its last step before it ends the agent, and refuses when something
+changed. Text that somebody types in the few milliseconds after that read is lost.
+
+| Point | What move.py does |
+| --- | --- |
+| Session | Keeps the session, the thinking level, the role prompt, the start arguments and the folder. The session holds a first message of the start command already, so the new command leaves it out. |
+| Account | Keeps the account launcher. Refuses a session with a `CLAUDE_CONFIG_DIR` whose sessions are not those of `~/.claude`. | <!-- edition:full-line -->
+| Settings in Claude Code | Takes the model and the level that the session file shows last, and the permission mode that the footer of the screen shows. When the footer shows none, the new session gets the mode that the start command and the session file both name; when they differ, it gets `manual`. A `note:` line says so: check the mode after the move. A `/model` or `/effort` after the last reply is not in the new command: set it again after the move. A `note:` line says what the file does not show. | <!-- edition:full-line -->
+| Model in Pi | Takes the model and the level of the active branch of the session. |
+| Arguments of Pi | Pi hides its start command. The other arguments come from the pane record. On Linux the length of the old command can show that it had other arguments: then `move.py` refuses and prints the command for a move by hand. The option that the kit launcher adds by itself in herdr-core does not count. A `note:` line says when this cannot be told, for example with two installed Pi versions. |
+| Input box | Refuses when the box holds text, when the box of Pi has rows out of view, and when a line of `─` on the screen leaves two readings of the box. When that line belongs to a reply, another width does not help. Ask the agent for the numbers 1 to 80, one on each line, so that the line moves out of view. |
+| Folder | Refuses when the folder of the session does not exist any more. |
+| Agent | Refuses when the pane has another agent or session than at the start of the command. |
+| Space | Uses the space with the name of `--space`, else of the Herdr 1 workspace. Without such a space it makes a new one. When two spaces have the name, it refuses and prints their IDs: give one to `--space`. |
+| Name | Keeps the name of the agent. When a live terminal has that name, or herdr-core does not accept it (for example `t7`, the form of a terminal ID), it takes the next free number of the role. |
+| Record | Writes the pane record, so `init.py` in the new terminal gives the role. It removes the record of the old pane. The old pane stays open with its shell. It refuses a record that names another agent than the one in the pane. |
+
+`agy` cannot move: the kit cannot read which conversation an `agy` terminal runs, so it could not prove the move. Hand the work off instead. <!-- edition:full-line -->
+
+| Exit | Meaning | Do this |
+| --- | --- | --- |
+| 0 | The plan is printed, or the session moved. | |
+| 1 | The old process ended, and no new terminal runs. | Run the printed command in the old pane. It resumes the session. |
+| 2 | Refused. Nothing was changed. | Read the reason, for example text in the input box. |
+| 3 | The old process still runs 20 seconds after SIGTERM. No new terminal was started. | Wait for its end, then run the printed command. |
+| 4 | A new terminal runs, but it did not show the session. | Read it with `hc read <address>`. Show a question to the user. Resume by hand only when no agent runs there: two agents on one session damage it. |
+| 5 | The old process ended. It is not known whether a new terminal runs: `hc run` gave no answer that proves a start or a refusal, for example because herdr-core restarted. | Check `hc ls` first. When the terminal is there, use it. Run the printed command only when it is not there. |
+| 6 | The session runs in the new terminal, but its pane record is missing. | Do not resume the session. Run the printed command, which writes the record. When the output prints no command, it names what could not be read: show that to the user. |
 
 ## 4. Give the task and collect the result
 

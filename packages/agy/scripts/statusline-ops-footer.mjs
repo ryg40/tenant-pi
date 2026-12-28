@@ -15,6 +15,8 @@
  *   - while the transcript holds an open /goal of agy: a first row at the right, `◎ /goal active (1h)` (see goalStep);
  *     else while this terminal holds the carried goal of its space after a coordinator handoff, the same row with the
  *     state and the start time of that record (carriedRow of shared/goal-row.ts)
+ *   - in a coordinator terminal of the Herdr app with a context limit: the next row at the right, `handoff 231k / 315k`,
+ *     the context now and the limit of the order to hand off (handoffRow of shared/handoff-row.ts)
  *
  * The script never opens <gemini>/antigravity-cli/settings.json or a login file of agy; antigravitySignInMtime of
  * antigravity.ts only calls statSync on the sign-in file. The transcript must be a regular file, not a link; below
@@ -61,6 +63,8 @@ const AGY_OV_STATE = process.env.AGY_OV_STATE_DIR || join(HOME, ".local", "state
 const OV_STATE = join(process.env.OPENVIKING_HOME || join(HOME, ".openviking"), "state");
 const CACHE = join(process.env.XDG_CACHE_HOME || join(HOME, ".cache"), "claude-pi-footer");
 const CACHE_VERSION = 2;
+// The longest wait for hc: after it, hc is killed and the handoff row stays out.
+const HC_WAIT_MS = 500;
 const NO_REFRESH = process.env.PI_FOOTER_NO_REFRESH === "1";
 // The report mode (--report) reads only: it starts no refresh run and writes no cache file.
 let READ_ONLY = false;
@@ -203,12 +207,13 @@ export async function withLock(name, task, dir = CACHE) {
 
 function terminalColumns() {
   let pid = process.pid;
-  for (let depth = 0; depth < 8 && pid > 1; depth++) {
+  search: for (let depth = 0; depth < 8 && pid > 1; depth++) {
     for (const fd of [2, 1, 0]) {
       let target;
       try { target = readlinkSync(`/proc/${pid}/fd/${fd}`); } catch { continue; }
       if (!/^\/dev\/(pts\/\d+|tty\w+)$/.test(target)) continue;
-      const size = spawnSync("stty", ["-F", target, "size"], { encoding: "utf8", timeout: 500 });
+      const size = spawnSync("stty", ["-F", target, "size"], { encoding: "utf8", timeout: 500, killSignal: "SIGKILL" });
+      if (size.signal) break search; // Killed: its output is no answer, and the next one would hang too.
       const columns = Number(String(size.stdout ?? "").trim().split(/\s+/)[1]);
       if (columns > 0) return columns;
     }
@@ -340,6 +345,32 @@ export function transcriptPath(path, home = HOME) {
   try { lstatSync(path); return path; } catch { return join(home, ".gemini", "antigravity-cli", rel); }
 }
 
+/** Open the transcript whose allowed real path is real. undefined when it cannot open or is not that regular file. */
+function openTranscript(path, real, home) {
+  let fd;
+  try { fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK); } catch { return undefined; }
+  try {
+    // Check the opened file against the allowed real path, even if a parent link changed during open.
+    const opened = fstatSync(fd), info = lstatSync(real);
+    if (opened.isFile() && opened.dev === info.dev && opened.ino === info.ino && real === allowedTranscriptPath(path, home)) return { fd, opened };
+  } catch { /* The file went away. */ }
+  closeSync(fd);
+  return undefined;
+}
+
+const TAIL_MAX = 8 * 1024 * 1024;
+/** The last TAIL_MAX bytes of the transcript as text, inside the boundary of scanTranscript; "" when it cannot be read. */
+function transcriptTail(path, home = HOME) {
+  const real = allowedTranscriptPath(path, home);
+  const file = real && openTranscript(path, real, home);
+  if (!file) return "";
+  try {
+    const tail = Buffer.alloc(Math.min(file.opened.size, TAIL_MAX));
+    const read = readSync(file.fd, tail, 0, tail.length, file.opened.size - tail.length);
+    return tail.toString("utf8", 0, read);
+  } finally { closeSync(file.fd); }
+}
+
 /**
  * Read new complete lines only from a regular file inside the transcript boundary. Do not follow a final link.
  * A new file at the path (another dev or inode) or a shorter file starts a fresh scan. When the transcript cannot
@@ -351,16 +382,10 @@ export function scanTranscript(path, previous, home = HOME) {
   const real = allowedTranscriptPath(path, home);
   if (real === undefined) return { ...scan, goal: null };
   if (!real) return freshScan(path);
-  let fd;
-  try { fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK); } catch { return freshScan(path); }
+  const file = openTranscript(path, real, home);
+  if (!file) return freshScan(path);
+  const { fd, opened } = file;
   try {
-    // Check the opened file against the allowed real path, even if a parent link changed during open.
-    const opened = fstatSync(fd);
-    let info;
-    try { info = lstatSync(real); } catch { return freshScan(path); }
-    if (!opened.isFile() || opened.dev !== info.dev || opened.ino !== info.ino || real !== allowedTranscriptPath(path, home)) {
-      return freshScan(path);
-    }
     const size = opened.size;
     if (scan.dev !== opened.dev || scan.ino !== opened.ino || size < scan.offset) {
       scan = freshScan(path);
@@ -424,10 +449,10 @@ function spawnScript(args) {
 
 const USAGE_URL = "https://api.anthropic.com/api/oauth/usage";
 const USAGE_ATTEMPT_MS = 5 * 60_000;
-const usageInterval = () => clamp(
-    profileSettings("anthropic-usage")?.pollSeconds ?? readJson(join(PI_AGENT, "anthropic-usage", "settings.json"))?.pollSeconds,
-    60, 3600, 3600,
-  ) * 1000;
+const usageInterval = store => clamp(
+  profileSettings("anthropic-usage")?.pollSeconds ?? readJson(join(PI_AGENT, "anthropic-usage", "settings.json"))?.pollSeconds,
+  60, 3600, clamp(store?.DEFAULT_POLL_SECONDS, 60, 3600, 3600),
+) * 1000;
 const usagePath = (slot, dir = CACHE) => join(dir, slot ? `usage-${slot}.json` : "usage.json");
 const quotaPath = name => join(CACHE, `${name}.json`);
 const quotaDue = (now, stored, pollMs) => {
@@ -457,10 +482,13 @@ function profileExtension(name) {
   });
 }
 
-async function accountStore() {
-  const store = await load("shared/claude-accounts.mjs").catch(() => load("claude-code/scripts/claude-accounts.mjs")).catch(() => undefined);
-  if (!store) return;
+const loadAccountStoreModule = () =>
+  load("shared/claude-accounts.mjs").catch(() => load("claude-code/scripts/claude-accounts.mjs")).catch(() => undefined);
+
+async function accountStore(loaded) {
   try {
+    const store = loaded ?? await loadAccountStoreModule();
+    if (!store) return undefined;
     const root = store.accountsRoot();
     const sources = store.slotSources(root);
     const live = sources?.find(s => s.active);
@@ -480,7 +508,14 @@ function ownReading(source, dir = CACHE) {
 const usageDue = (now, at, pollMs, limits, own) =>
   (now - at >= pollMs || limits.some(l => resetTime(l?.resets_at) <= now)) && now - (num(own?.attemptAt) ?? 0) >= USAGE_ATTEMPT_MS;
 
-export function slotLimits(source, now, pollMs, active = false, cacheDir = CACHE) {
+const readingLifetime = (store, pollMs) =>
+  (typeof store?.readingLifetimeMs === "function" ? num(store.readingLifetimeMs(pollMs)) : undefined) ?? 2 * pollMs + USAGE_ATTEMPT_MS;
+
+/** The saved login of a slot that is not live, for the `login expired` mark. */
+const savedOauth = source => typeof source?.configDir === "string"
+  ? readJson(join(source.configDir, ".credentials.json"))?.claudeAiOauth : undefined;
+
+export function slotLimits(source, now, pollMs, active = false, cacheDir = CACHE, store = undefined) {
   const slot = source?.slot, own = ownReading(source, cacheDir);
   const at = num(own?.at), limits = Array.isArray(own?.limits) ? own.limits : [];
   if (own?.loginError) {
@@ -489,7 +524,16 @@ export function slotLimits(source, now, pollMs, active = false, cacheDir = CACHE
     return { state: "error", checkedAt: own.attemptAt, account: { label, order: 900 + Number(slot ?? 0), state: "error", windows: [] } };
   }
   if (usageDue(now, at ?? -Infinity, pollMs, limits, own)) spawnScript(["--refresh-usage", ...(slot ? [slot] : [])]);
-  if (at === undefined || now - at > 24 * 3_600_000) return undefined;
+  const oauth = active || source?.keychain ? undefined : savedOauth(source);
+  const markOf = readingAt => source?.keychain
+    ? !active && own?.expired === true && !store.freshReading(readingAt, now, pollMs)
+    : typeof store?.loginExpiredMark === "function" && store.loginExpiredMark(oauth, readingAt, now, pollMs);
+  const label = slot ? `Claude${slot}${active ? "*" : ""}` : "Claude";
+  const order = slot ? 900 + Number(slot) : 900;
+  const alone = () => markOf(undefined)
+    ? { state: "unknown", checkedAt: now, account: { label, order, state: "unknown", windows: [], expired: true } }
+    : undefined;
+  if (at === undefined || now - at > 24 * 3_600_000) return alone();
   const windows = limits.map(l => {
     // A `session` (5h) limit gives no window: the footer shows no 5h window.
     const name = l?.kind === "weekly_all" ? "7d"
@@ -500,35 +544,38 @@ export function slotLimits(source, now, pollMs, active = false, cacheDir = CACHE
     if (!name || num(l.percent) === undefined || resetsAt <= now) return undefined;
     return { name, percent: Math.max(0, Math.min(100, 100 - l.percent)), unavailable: false, ...(Number.isFinite(resetsAt) ? { resetsAt } : {}) };
   }).filter(Boolean);
-  if (!windows.length) return undefined;
-  const state = now - at > 2 * pollMs + USAGE_ATTEMPT_MS ? "unknown" : "ok";
-  const label = slot ? `Claude${slot}${active ? "*" : ""}` : "Claude";
-  return { state, checkedAt: at, account: { label, order: slot ? 900 + Number(slot) : 900, state, windows } };
+  if (!windows.length) return alone();
+  const expired = markOf(at);
+  const state = expired || now - at >= readingLifetime(store, pollMs) ? "unknown" : "ok";
+  return { state, checkedAt: at, account: { label, order, state, windows, ...(expired ? { expired: true } : {}) } };
 }
 
-async function anthropicRows(now, pollMs) {
+async function anthropicRows(now, pollMs, storeModule) {
   if (!profileExtension("anthropic-usage")) return undefined;
-  const accounts = await accountStore();
+  const accounts = await accountStore(storeModule);
+  const lifetime = readingLifetime(accounts?.store ?? storeModule, pollMs);
   if (accounts && !accounts.sources.length) return {
     state: "error", summary: "error", checkedAt: now, staleAfter: 2 * pollMs, source: "claude-code", route: { state: "unknown" },
     accounts: [{ label: "Claude", order: 900, state: "error", windows: [] }],
   };
   if (!accounts) {
-    const one = slotLimits(undefined, now, pollMs, false);
+    const one = slotLimits(undefined, now, pollMs, false, CACHE, storeModule);
     if (!one) return undefined;
     return {
       state: one.state, summary: one.state, checkedAt: one.checkedAt,
-      staleAfter: 2 * pollMs + USAGE_ATTEMPT_MS, source: "claude-code", route: { state: "unknown" },
+      staleAfter: lifetime, source: "claude-code", route: { state: "unknown" },
       accounts: [one.account],
     };
   }
-  const items = accounts.sources.filter(s => meterEnabled("claude", s.slot)).map(s => slotLimits(s, now, pollMs, s.active)).filter(Boolean);
+  const items = accounts.sources.filter(s => meterEnabled("claude", s.slot)).map(s => slotLimits(s, now, pollMs, s.active, CACHE, accounts.store)).filter(Boolean);
   if (!items.length) return undefined;
   const rows = items.map(i => i.account).sort((a, b) => a.order - b.order);
-  const checkedAt = Math.min(...items.map(i => i.checkedAt));
+  // Expired rows carry their own mark and do not make the group stale; keep the oldest non-expired reading's time.
+  const tracked = items.filter(i => !i.account.expired).map(i => i.checkedAt);
+  const checkedAt = tracked.length ? Math.min(...tracked) : 0;
   const state = rows.some(a => a.state === "error") ? "error" : rows.some(a => a.state === "ok") ? "ok" : "unknown";
   return {
-    state, summary: state, checkedAt, staleAfter: 2 * pollMs + USAGE_ATTEMPT_MS,
+    state, summary: state, checkedAt, staleAfter: lifetime,
     source: "claude-code", route: { state: "unknown" }, accounts: rows,
   };
 }
@@ -558,9 +605,10 @@ async function refreshUsage(slot) {
   if (slot && !source) return;
   await withLock(slot ? `usage-${slot}` : "usage", async () => {
     const previous = ownReading(source) ?? {};
-    const minimum = previous.loginError ? Math.max(USAGE_ATTEMPT_MS, usageInterval()) : USAGE_ATTEMPT_MS;
+    const minimum = previous.loginError ? Math.max(USAGE_ATTEMPT_MS, usageInterval(accounts?.store)) : USAGE_ATTEMPT_MS;
     if (Date.now() - (num(previous.attemptAt) ?? 0) < minimum) return;
-    writeJson(usagePath(slot), { ...previous, attemptAt: Date.now(), loginError: false });
+    const claim = { ...previous, attemptAt: Date.now(), loginError: false };
+    writeJson(usagePath(slot), claim);
     const { detectAnthropicCredentials } = await load("extensions/anthropic-usage/detect.ts");
     const env = source && !source.active ? { ...process.env, CLAUDE_CONFIG_DIR: source.configDir } : process.env;
     let credential, inactive = false;
@@ -570,9 +618,9 @@ async function refreshUsage(slot) {
       writeJson(usagePath(slot), { attemptAt: Date.now(), loginError: true, account: source?.accountKey });
       return;
     }
-    // Only the official client renews. Read the result on the next poll, not a second time now.
-    if (inactive && source?.renewable && accounts.store.claimRenew(CACHE, slot, Date.now()))
-      await accounts.store.renewSlot(source.configDir);
+    // Cache the expiry result, never the login. A render must not prompt for Keychain access.
+    if (source?.keychain && !source.active && inactive !== (previous.expired === true))
+      writeJson(usagePath(slot), { ...claim, account: source.accountKey, expired: inactive });
     if (!credential) return;
     const response = await fetch(USAGE_URL, {
       method: "GET",
@@ -949,8 +997,6 @@ async function collect(input, now, modules, cache) {
     criticalPercent: num(meterFile.criticalPercent) ?? 90,
     systemPromptWarningTokens: Number(process.env.PI_FOOTER_SYS_WARN) || 60_000,
   };
-  const usagePollMs = usageInterval();
-
   cache.scan = typeof input.transcript_path === "string" && input.transcript_path
     ? scanTranscript(transcriptPath(input.transcript_path), cache.scan) : freshScan("");
   const scan = cache.scan;
@@ -959,17 +1005,19 @@ async function collect(input, now, modules, cache) {
   const startedIn = input.workspace?.project_dir || cwd;
   const quiet = promise => promise.catch(error => { if (process.env.PI_FOOTER_DEBUG) console.error(error); return undefined; });
 
+  const claudeOff = loadMode(profileSettings("anthropic-usage")) === "off";
   const integrations = healthChecks(settings, now);
-  const [git, limits, copilot, antigravity, ok, servr] = await Promise.all([
+  const [git, limits, copilot, antigravity, ok, servr, storeModule] = await Promise.all([
     new GitAdapter(1500, 1000).refresh(cwd, true),
     quiet(codexRows(now, adapters, quotaFooter)),
     quiet(copilotRows(now, adapters, quotaFooter)),
     quiet(antigravityRows(now, adapters, quotaFooter)),
     quiet(okknowRow(now)),
     quiet(servrRow(now, showServr)),
+    claudeOff ? undefined : loadAccountStoreModule(),
   ]);
-  const claudeOff = loadMode(profileSettings("anthropic-usage")) === "off";
-  const anthropic = claudeOff ? undefined : await quiet(anthropicRows(now, usagePollMs));
+  const usagePollMs = usageInterval(storeModule);
+  const anthropic = claudeOff ? undefined : await quiet(anthropicRows(now, usagePollMs, storeModule));
 
   const window = input.context_window ?? {};
   const used = currentWindowUsed(window, scan);
@@ -982,6 +1030,8 @@ async function collect(input, now, modules, cache) {
   const memory = {};
   if (integrations.some(s => s.source === "OV") || agyOpenVikingEnabled()) {
     memory.ov = openVikingMemory(input.session_id ?? input.conversation_id, now);
+    const extraction = (await load("extensions/ops-footer/extraction.ts")).extractionAlarm(now);
+    if (extraction) memory.ov.extraction = extraction;
   }
   if (ok) memory.ok = ok;
   if (servr) memory.servr = servr;
@@ -1107,7 +1157,21 @@ async function main(raw) {
       goal = justify("", text, width) ?? text;
     }
   } catch { goal = undefined; }
-  process.stdout.write([...(goal ? [goal] : []), ...above, ...below, ...(watch ? [watch] : [])].join("\n"));
+  let handoff;
+  try { // The handoff row is optional in the same way. Outside the Herdr app nothing loads.
+    // hc starts only here: slow work of this process would use up its time. It answers in a few milliseconds.
+    const limit = process.env.HC_TERMINAL_ID ? await (await load("extensions/goal/limit.ts")).rowLimit(HC_WAIT_MS) : undefined;
+    if (limit) {
+      // The transcript and the count of the Stop hook that gives the order (hooks/goal-carry.mjs), read anew on each run.
+      const { agyTokens, agyTranscript } = await load("extensions/goal/carry.ts");
+      const path = agyTranscript({ transcriptPath: input.transcript_path, conversationId: input.conversation_id ?? input.session_id });
+      const { fit, justify } = await load("extensions/ops-footer/widgets.ts");
+      const row = (await load("shared/handoff-row.ts")).handoffRow(limit, agyTokens(transcriptTail(path)));
+      const text = paint.fg(row.tone, fit(row.text, width));
+      handoff = justify("", text, width) ?? text;
+    }
+  } catch { handoff = undefined; }
+  process.stdout.write([...(goal ? [goal] : []), ...(handoff ? [handoff] : []), ...above, ...below, ...(watch ? [watch] : [])].join("\n"));
 
   try { writeJson(cachePath, cache); } catch { /* optional */ }
   if (now % 100 === 0) {
@@ -1153,7 +1217,8 @@ export function lastSession(cwd = process.cwd(), cacheDir = CACHE) {
 // The lines of the Pi report that are false for agy, with the agy text in their place ("" drops the line).
 const PI_ONLY_LINES = new Map([
   ["Footer ownership: ops-footer when enabled; Pi default when disabled.",
-    "Footer: the statusLine key of ~/.gemini/antigravity-cli/settings.json runs this script; kit_agy.py apply sets it."],
+    "Footer: the statusLine key of ~/.gemini/antigravity-cli/settings.json runs this script. install.sh sets it. In --with, "
+    + "name agy and each other module and AWS row that you use: the run removes the agy parts of a module that you leave out, and turns off an AWS row that you leave out."],
   ["Retry backoff has no public extension event. The state stays working until agent_settled.", ""],
   ["ANTHROPIC not detected (see /anthropic-usage)", "ANTHROPIC not detected (no Claude reading of the Pi profile)"],
   ["COPILOT not detected (see /copilot-usage)", "COPILOT not detected (no Copilot reading of the Pi profile)"],

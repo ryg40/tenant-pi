@@ -1,7 +1,7 @@
 {
   "name": "commandr",
-  "version": "0.1.0",
-  "description": "Read Herdr app questions and show dry-run decisions without sending answers.",
+  "version": "0.2.0",
+  "description": "Read Herdr app questions, show simulated decisions and measure them, without sending answers.",
   "license": "MIT",
   "private": true,
   "engines": {

@@ -12,9 +12,10 @@ const KIT_RULE = fileURLToPath(new URL("../rules/style.md", import.meta.url));
 const OFF_RULE = fileURLToPath(new URL("../skills/plain/style-off.md", import.meta.url));
 
 // The commands that the text gives in inline code, in their order. No shell runs them: a word is plain text and single quotes,
-// with \' for an apostrophe, and another form fails.
+// with \' for an apostrophe, and another form fails. A && in quotes is a part of a path.
 const WORD = String.raw`(?:'[^']*'|\\'|[\w./-])+`;
-const follow = text => [...text.matchAll(/`((?:unlink|cp|ln|mv|mkdir) [^`]*)`/g)].flatMap(([, line]) => line.split(" && ")).forEach(command => {
+const chain = line => line.replace(/('[^']*'|\\')| && /g, (_, word) => word ?? "\0").split("\0");
+const follow = text => [...text.matchAll(/`((?:unlink|cp|ln|mv|mkdir) [^`]*)`/g)].flatMap(([, line]) => chain(line)).forEach(command => {
 	assert.match(command, new RegExp(`^${WORD}(?: ${WORD})*$`));
 	const [program, ...args] = command.match(new RegExp(WORD, "g")).map(word => word.replace(/'([^']*)'|\\'/g, (_, quoted) => quoted ?? "'"));
 	execFileSync(program, args);
@@ -23,7 +24,7 @@ const follow = text => [...text.matchAll(/`((?:unlink|cp|ln|mv|mkdir) [^`]*)`/g)
 const trigger = path => readFileSync(path, "utf8").match(/^---\n(?:.*\n)*?trigger: (\S+)\n(?:.*\n)*?---\n/)?.[1];
 
 test("agy loads the style rule on each turn, and the printed steps of /plain switch it off and on again", t => {
-	const gemini = mkdtempSync(join(tmpdir(), "agy-plain's-"));
+	const gemini = mkdtempSync(join(tmpdir(), "agy-plain's && -"));
 	t.after(() => rmSync(gemini, { recursive: true, force: true }));
 	const rule = join(gemini, "config", "rules", "style.md");
 	mkdirSync(join(gemini, "config", "rules"), { recursive: true });

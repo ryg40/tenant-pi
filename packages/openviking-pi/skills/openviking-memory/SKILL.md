@@ -15,12 +15,20 @@ description: >
 version: 2026.11.1
 ---
 
+<!-- The tenant-pi kit changed this file: Reduced tool set of a kit pane. See ../../README.md. -->
+
 # OpenViking Context
 
 OpenViking stores three kinds of durable context — memories (facts, preferences,
 decisions), resources (imported documents, sites, repos), and skills — and
 serves them back across sessions. The tools may appear under a harness prefix
 such as `mcp__openviking__find` or `openviking_find`; they are the same tools.
+
+A Pi pane that the kit starts offers only `find`, `search`, `read` and
+`rule_search`; a coordinator also has `remember` and `forget`. Any other tool
+that is missing there is no fault of the server. To get all tools, start a new
+pane with `OPENVIKING_PI_TOOLS=` (empty) before the `spawn.py` command (`herdr`
+skill, `SPAWN.md`, "Smaller session starts").
 
 ## A session's lifecycle
 

@@ -53,8 +53,10 @@ For a review of maps and tickets, type `/context-swarm-review`.
 
 `council` starts three Herdr reviewer panes, one model of each of three providers, on one fixed commit. It checks each result against the code and gives the findings to the user. In a fix council, it fixes the findings in scope and starts a fresh round until the council approves. It needs the kit skill `herdr` and a sign-in for each harness of the members. It comes from `t3dotgg/tstack`; its `CREDITS.md` names the changes. The command `/council` starts it in Pi through the prompt `prompts/council.md` of this package.
 In Claude Code it starts through the skill link `~/.claude/skills/council`, and in `agy` through the skill link `~/.gemini/config/skills/council`, because each skill of `agy` is a slash command. <!-- edition:full-line -->
-The name `/tenantext:council` exists only in a plugin whose skills `claude-code/build-skills.py` built ([the plugin build](../../README.md#claude-code-plugin)). The `agy` link exists only after `install.sh --with agy`, which needs one sign-in of `agy` first ([the agy module](../../../../docs/guides/modules.md#agy)). <!-- edition:full-line -->
+The name `/tenantext:council` exists only in a plugin whose skills `claude-code/build-skills.py` built ([the plugin build](../../README.md#claude-code-plugin)). The `agy` link exists only after `install.sh --with agy,<your other modules>`, which needs one sign-in of `agy` first ([the agy module](../../../../docs/guides/modules.md#agy)). <!-- edition:full-line -->
 Pi loads the prompt through the `tenantext` package entry (`package.json` `pi.prompts`), not as a manifest resource of `coordinator-skills`.
+
+`arena` gives one open question to several models. Each one answers alone in its own Herdr pane, and the best parts become one result: a plan, a design, ideas or a decision. It can also give a second opinion on the present approach of a thread. `council` reviews finished work, `context-swarm` gathers facts, and `arena` answers an open question. It uses the kit skill `herdr`, the member rules of `council` and, when facts are missing, `context-swarm`, so install the four together. The packet and the task go to the model provider of each member. It comes from `cursor/plugins`; its `CREDITS.md` names the changes. Pi loads `prompts/arena.md` through the package. Not verified: the command in a live session of each harness.
 
 `bash-to-skills` finds the shell work that agents repeat across sessions and recommends what to package. Its script `scripts/analyze.py` reads the shell tool calls of the local Pi session files, read-only and offline, through the session parsers of `skill-doctor`, so it needs that skill beside it and Python 3.
 It also reads the shell tool calls of the local Claude Code session files. <!-- edition:full-line -->
@@ -62,21 +64,25 @@ It counts four kinds of unit: a script file, an inline program, a chain of comma
 In Claude Code it starts through the skill link `~/.claude/skills/bash-to-skills`. <!-- edition:full-line -->
 Not verified: the command in a live session of each harness.
 
+`workflow-from-chats` finds your durable working preferences in recent chats, compares them with the existing rules, and proposes where to keep each one: a check, a change of a text, a rule, a skill or a memory. It changes nothing before you agree to an item. Its script `scripts/typed_words.py` reads the local session files, read-only and offline, and keeps only what you typed or chose in a dialog. It needs Python 3.11 or later and the skills `skill-doctor`, `catch-up`, `bash-to-skills` and `herdr` beside it. It writes `words.jsonl` with these texts to a new private temporary folder: keep that file on this machine. With "to artifactr", the report also becomes a page in the store of the optional module `servr`.
+
 `fix-ci` repairs one failed CI check on a known commit, and `loop-on-ci` watches a branch and, when you ask for more than a watch, calls `fix-ci` until each required check is green. Both read GitHub and Forgejo through `fix-ci/scripts/ci.py`, so install the two together. The script needs Python 3.11 or later, `gh` with a sign-in for GitHub, and `GITEA_TOKEN` for a private Forgejo repository. It saves job logs in a new temporary folder; a log can hold private text. A call that asks for a repair allows commits and normal pushes to the named branch, and to no other.
 
-`fix-merge-conflicts` resolves a stopped merge, rebase, cherry-pick or revert and checks that no change of either side got lost. It pushes nothing. `deslop` removes AI slop from the changes of the current branch and keeps the behavior.
+`fix-merge-conflicts` resolves a stopped merge, rebase, cherry-pick or revert and compares the result with Git's own automatic merge, so that no change of either side gets lost. It pushes nothing. `deslop` removes AI slop from the changes of the current branch and keeps the behavior.
 
 These four skills come from `cursor/plugins`; each `CREDITS.md` names the changes. In Pi, start them in plain words or with `/skill:<name>`.
 
+`/sharpen <prompt>` rewrites your prompt so that it goes deeper, not bigger, and shows it. Add "run it" or "resubmit" to the same message, and the agent then also carries out the improved prompt. It gets no more rights than your own words give. Only you start it. Type the command first: a harness loads the skill only when the message starts with it. At the end of a message the command is plain text, and it works only when the agent finds the skill itself. It also comes from `cursor/plugins`. Pi loads `prompts/sharpen.md` through the package; `/skill:sharpen` is the native form. Not verified: the command in a live session of each harness.
+
 `tenant-design` picks the library for a UI component in React, Svelte or GPUI, and names inspiration sources for a style. Its step 0 reads one tier of the design preferences in the OpenViking folder `viking://user/<user>/memories/preferences/tenant-design/`, through the OpenViking tools of the session; without OpenViking it uses its own tables. For the options of a pick it names the `walkr-compare` skill of the Walkr module. The kit does not install OpenViking or fill that folder.
 
-`dummies` keeps its log page through the `okknow` command of OpenKnowledge, and it reads the role of a pane from the `herdr` CLI. The core install has neither. Without the `okknow` command the report and the outcome block still work, and no log is written. The `okknow` command is the CLI of the optional kit module `okknow` (`install.sh --with okknow`; see [okknow](../../../../docs/guides/modules.md#okknow)): `dummies/scripts/page.py` needs three forms of it (`okknow --json read <page>`, `okknow write <page> - --summary <text>` with and without `--append`, and `okknow call edit -`), and without it the option `--file <path>` keeps the log in a local file that the user names. A fourth form, `okknow call exec`, only looks for the zone of another `DUMMIES` page: when it fails, the script asks for the zone. The two scripts of `dummies` need Python 3.11 or later and no package. [The `dummies` switch](#the-dummies-switch) says how to turn it on.
+`dummies` keeps its session log in a local file: `.local/DUMMIES.md` of the main checkout, also for a worktree. The file stays out of commits: the script makes sure that `info/exclude` of the shared Git directory has its path, and it writes nothing when Git tracks the file or a rule shows it. Outside a Git repository, the log is a file in the config directory of the user. `dummies` reads the role of a pane from the `herdr` CLI, which the core install does not have. The two scripts of `dummies` need Python 3.11 or later and no package. [The `dummies` switch](#the-dummies-switch) says how to turn it on.
 
 ## The `dummies` readout
 
 The report has two formats: `compact`, the default, and `detailed`. The command `state.py format compact|detailed` switches them for each harness; see [the switch](#the-dummies-switch).
 
-Pi uses the compact report from `dummies/REPORT.md` and `dummies/LOG.md`: plain Markdown lines with no table and no code fence.
+Pi uses the compact report from `dummies/COMPACT.md`: plain Markdown lines with no table and no code fence.
 Claude Code and agy use the same compact report. <!-- edition:full-line -->
 A `REPORT <n>` line, or an `OUTCOME` line at the end of the work, gives the result.
 Normally about four item lines follow, without a count cap. Each item has a bold number in brackets, a state word and one short subject.
@@ -86,22 +92,23 @@ Item numbers restart at `1` in every report and outcome. They are not session-st
 Its first action is the recommended next action, with its actor and any condition. An action label never identifies a numeric report subject.
 `Next: None.` with a reason says that no safe next action exists.
 One to three sentences of prose follow the block. URLs stay full and visible.
-Compact report syntax 2, in section 6 of `dummies/REPORT.md`, defines the patterns, independent sequences and conservative next-prompt refusal rules.
+A session reads `dummies/REPORT.md`, with the rules of both formats, and then only the file of its format. `dummies/SYNTAX.md` is for programs and their authors.
+Compact report syntax 2, in `dummies/SYNTAX.md`, defines the patterns, independent sequences and conservative next-prompt refusal rules.
 Legacy uppercase syntax 1 and mixed reports give no suggestion. The reader never links actions to subjects by position.
-The OpenKnowledge log keeps its Markdown labels and tables. Its label order remains `Important`, `Open`, `Next`, `Goal`. Existing entries and the switch behavior do not change.
+The log keeps its Markdown labels and tables. Its label order remains `Important`, `Open`, `Next`, `Goal`. Existing entries and the switch behavior do not change.
 
-The detailed report of `dummies/DETAILED.md` gives a human reader more text. Its first paragraph gives the result with the proof inside the sentence. A warning is a quote line. Numbered items follow in state sections (`## ✓ Done`, `## ✗ Failed`, `## » Running`, `## ! Blocked`, `## ? Not verified`), then a `---` line and the actions in `## Owner` (`Decide` and `Do` lines) and `## Agent`. The action labels are capital letters from `A` in one sequence over both sections. A complex decision needs a grilling round instead of a dialog. Detailed report syntax 2, in section 3 of `dummies/DETAILED.md`, defines the patterns for the next-prompt reader; the readers still read the `## Next` block of detailed report syntax 1 that older sessions write. In compact form, rule 8 of `DETAILED.md` also governs the dialog.
+The detailed report of `dummies/DETAILED.md` gives a human reader more text. Its first paragraph gives the result with the proof inside the sentence. A warning is a quote line. Numbered items follow in state sections (`## ✓ Done`, `## ✗ Failed`, `## » Running`, `## ! Blocked`, `## ? Not verified`), then a `---` line and the actions in `## Owner` (`Decide` and `Do` lines) and `## Agent`. The action labels are capital letters from `A` in one sequence over both sections. A complex decision needs a grilling round instead of a dialog. Detailed report syntax 2, in `dummies/SYNTAX.md`, defines the patterns for the next-prompt reader; the readers still read the `## Next` block of detailed report syntax 1 that older sessions write. "Ask after the report" in `REPORT.md` governs the dialog in both formats.
 
-In both forms, each Owner row gets two context bullets directly below it, four spaces in. An Agent row gets them only for a short reference. They explain the names and what the answer starts or stops.
+In both forms, each Owner row gets two context bullets directly below it, four spaces in. An Agent row gets them only for a short reference. They explain the names and what the answer starts or stops. The second bullet of a `Do` row starts with `Only you: ` and says why only the owner can do the step. A command, a push or a message that the agent can send itself is no `Do` row.
 In Pi, the dialog shows only the row line without its condition.
 The dialog of Claude Code does the same. <!-- edition:full-line -->
-The reminder asks once for a rewrite when an Owner row has no bullets.
+The reminder asks once for a rewrite when an Owner row has no bullets. When no program can read the report, its exact cause goes back once instead.
 Pi fades the context text.
 The Claude Code plugin fades it too. <!-- edition:full-line -->
 Each bullet mark lines up with the first letter after the label.
 In agy, the writer highlights the Owner action text with one inline code span. Any URL follows the span as plain text. agy sets its own indent and has no reminder. <!-- edition:full-line -->
 
-The offline tests check that the example reports of `REPORT.md` and `LOG.md` follow compact report syntax 2, and that the examples of `DETAILED.md` follow detailed report syntax 2.
+The offline tests check that the example reports of `COMPACT.md` follow compact report syntax 2, and that the examples of `DETAILED.md` follow detailed report syntax 2.
 Not verified: model compliance and live terminal rendering in any harness.
 
 ## The `dummies` switch
@@ -117,7 +124,7 @@ The three words are the same in both harnesses. <!-- edition:full-line -->
 - The state is one small file for each user, outside each repository: `dummies-skill/state.json` in `XDG_CONFIG_HOME`, or in `~/.config`. It holds one value for each harness.
   So `dummies` can be on in one harness and off in the other. <!-- edition:full-line -->
   No file means off. The script `dummies/scripts/state.py` reads and writes it. A relative `XDG_CONFIG_HOME` is not used: the file is then in `~/.config`. A state file that is a link is refused with exit 3 and is not written. After `on --autostart` the file also holds two lists for each harness: `autostart`, the instruction files that got the block, and `created`, the files that `on` created.
-- On: a coordinator session of that harness uses the report form and adds the log entry at the end of its work. Off: no report form and no log entry. The three words still work, and so does a direct request of the user for one log summary: a short answer from the log page about where things stand.
+- On: a coordinator session of that harness uses the report form and adds the log entry at the end of its work. Off: no report form and no log entry. The three words still work, and so does a direct request of the user for one log summary: a short answer from the log about where things stand.
 - `on` changes the state file only. A session then uses the report form after the user starts `dummies` by name. `on` prints the autostart block and the file that the block goes into.
 - `on --autostart` is the option that starts the report form in each new coordinator session with no word of the user. It adds a marked block of three lines to the user instruction file of the harness.
   In Pi, this is the context file in the agent directory.
@@ -145,64 +152,9 @@ A session can know the state at its start, without a load of the skill text, in 
 | Pi | The context file of the agent directory is in the system prompt of each session: `AGENTS.md`, or the first file of the list of Pi that exists. | The autostart block. |
 | Pi | An extension can add text at the `session_start` or the `before_agent_start` event. | Not built. It needs new extension code. |
 
-## Token cost of `dummies`
-
-This section restores the historical session model with current document and example counts. No new measured session is included. `dummies` never measures or prints a token count when it runs. Refresh the estimate after a change of the skill text or report form. Divide characters by 4, rounding half up. This character-based estimate is not a tokenizer measurement. The detailed format writes more output tokens for each report than the compact format, and a session in that format also reads `DETAILED.md`; no number in this section measures it.
-
-| Text | Characters | Estimated tokens |
-| --- | --- | --- |
-| `SKILL.md` | 2,553 | 638 |
-| `REPORT.md` | 16,028 | 4,007 |
-| `LOG.md` | 11,660 | 2,915 |
-| Fenced example report | 829 | 207 |
-| Fenced example outcome | 935 | 234 |
-
-| State | Cost |
-| --- | --- |
-| Off | 0 tokens in each harness: no description in the context, no block in an instruction file, no command. For Pi, the absent description is not verified: see the section above. |
-| On, with no autostart block | 0 tokens until the user starts `dummies` in a session. Then `SKILL.md` (638 tokens) and `REPORT.md` (4,007 tokens) stay in that session. |
-| On, with the autostart block | The block, about 114 tokens, in each session of that harness, also in a task session. A coordinator session then reads `REPORT.md` (4,007 tokens) and runs the state check (about 81 tokens). |
-
-The historical baseline is one measured coordinator session with pasted rules, no grouping and no script. It had 84 model requests, 17,778 output tokens and 9.5 million input tokens with cache reads. Its reports and trees were about 3,000 output tokens. Their later reads were about 120,000 input tokens. Subtracting those estimates gives a modeled baseline of 14,778 output tokens and 9.38 million input tokens, not another measurement.
-
-The tables model that session with `dummies` on and current text sizes. The autostart block is its text line, 365 characters, plus the `REPORT.md` path, 90 characters in this model: 455 characters, about 114 tokens. A longer path of the clone makes it longer. The tables retain the historical assumptions: 81 tokens for the state check, and the request counts below. The entry command (330), script output (60) and tool calls (40 each) also remain historical estimates. These values and the cache and price assumptions are not new measurements.
-
-| Part of the modeled session with `dummies` on | Calculation | Tokens |
-| --- | --- | --- |
-| `REPORT.md`, read again in each later request | 4,007 x 83 | 332,581 input |
-| The autostart block | 114 x 84 | 9,576 input |
-| The state check with its output line | 81 x 83 | 6,723 input |
-| 9 reports of 207 tokens, each read again in half of the requests | 9 x 207 x 42 | 78,246 input |
-| The end of the work, read again in 3 requests: `LOG.md` (2,915), the outcome report (234), the entry command (330), the script output (60) | 3,539 x 3 | 10,617 input |
-| 9 reports | 9 x 207 | 1,863 output |
-| The outcome report | 1 x 234 | 234 output |
-| The entry: the body and the `add` command. An entry written by hand was about 800. | 1 x 330 | 330 output |
-| Three tool calls of the skill | 3 x 40 | 120 output |
-| Sum | | 437,743 input and 2,547 output |
-
-| Measure | Estimate | Calculation |
-| --- | --- | --- |
-| All tokens of a session | About 4.7 % more (range 4.4 % to 5.0 %) | 440,290 / 9,394,778 = 4.7 %. With 6 reports: 413,587 / 9,394,778 = 4.4 %. With 12 reports: 466,993 / 9,394,778 = 5.0 %. The share is higher in a session with a small context: `REPORT.md` is 4,007 tokens in each request. |
-| Output tokens of a session | About 17.2 % more (range 13.0 % to 21.4 %) | 2,547 / 14,778 = 17.2 %. With 6 reports: (6 x 207 + 234 + 330 + 120) / 14,778 = 1,926 / 14,778 = 13.0 %. With 12 reports: (12 x 207 + 234 + 330 + 120) / 14,778 = 3,168 / 14,778 = 21.4 %. |
-| Cost | About 5.6 % more (range 5.0 % to 6.1 %) | Assume an output token costs five input tokens, and a cached input token costs one tenth. (437,743 x 0.1 + 2,547 x 5) / (9,380,000 x 0.1 + 14,778 x 5) = 56,509.3 / 1,011,890 = 5.6 %. With 6 reports the sums are 411,661 input and 1,926 output: (411,661 x 0.1 + 1,926 x 5) / 1,011,890 = 50,796.1 / 1,011,890 = 5.0 %. With 12 reports the sums are 463,825 input and 3,168 output: (463,825 x 0.1 + 3,168 x 5) / 1,011,890 = 62,222.5 / 1,011,890 = 6.1 %. |
-
-- A session with a high thinking level has more output tokens, so its percentage for output tokens is lower.
-- The first setup of a new page is not in the estimate.
-- The estimate has one end of the work. Each later task completion adds 684 output tokens (234 + 330 + 120), 4.6 % of 14,778.
-- The example report has 142 words and an estimated 207 tokens, including both fence lines. The outcome report has an estimated 234 tokens. Fences serve only as a historical counting convention; chat reports have no fence.
-- The outcome report replaces the report of the last turn. The estimate keeps 9 reports beside the outcome report, so it is one report too high.
-- The old bordered tables gave about 5,828 output tokens in the historical session. That historical comparison is not a measurement of the current compact form.
-- Actual input cost depends on later requests and cache use. More report items or actions increase output cost; neither has a count cap.
-
-To make the estimate again:
-
-1. Divide the characters of `dummies/SKILL.md`, `dummies/REPORT.md`, `dummies/LOG.md`, one report and one outcome report by 4; round half up. Include both fence lines and no final newline in the report and outcome report counts.
-2. Take one coordinator session with `dummies` on. Count its model requests, output tokens, input tokens with cache reads, and reports. Each harness records the usage of each request in the session file.
-3. Put the numbers into the tables above. Label the measured session and each modeling assumption separately.
-
 ## Rules for a cross-skill call
 
-A skill that needs another skill says: "Load the <name> skill: the Skill tool in Claude Code, a read of its SKILL.md in Pi." The case of the first letter is free. The rest is exact, with single spaces. `<name>` is a skill of this component, or the kit skill `herdr`. A skill that only the user starts is never loaded from another skill: `grill-me`, `to-spec`, `to-tickets`, `wayfinder`, `retro`, `catch-up`, `dummies`, `context-swarm-review`.
+A skill that needs another skill says: "Load the <name> skill: the Skill tool in Claude Code, a read of its SKILL.md in Pi." The case of the first letter is free. The rest is exact, with single spaces. `<name>` is a skill of this component, or the kit skill `herdr`. A skill that only the user starts is never loaded from another skill: `grill-me`, `to-spec`, `to-tickets`, `wayfinder`, `retro`, `catch-up`, `dummies`, `context-swarm-review`, `sharpen`.
 
 The test `tests/test_skill_invariants.py` of the kit checks these rules in each `.md` file of a skill directory and in this file.
 
@@ -210,4 +162,4 @@ The test `tests/test_skill_invariants.py` of the kit checks these rules in each 
 
 An original skill says that it is original and names the kit parts that it uses.
 
-Each skill directory has a `CREDITS.md`. For an adapted skill, it names the upstream source, the upstream path, the upstream version and commit, and the licence, and it lists the changes from that upstream commit in two to five bullets. The upstream licence text is in `licenses/mattpocock-skills-MIT.txt` of this package, and `THIRD_PARTY_NOTICES.md` names the source. The skill `show-me` and the visual menu of `pr` come from `humanlayer/skills`, with credit to Dex Horthy; that licence text is in `licenses/humanlayer-skills-MIT.txt`. The skill `skill-doctor` comes from `warpdotdev/common-skills`; that licence text is in `licenses/warp-common-skills-MIT.txt`. The skill `ponytail-audit` comes from `DietrichGebert/ponytail`; that licence text is in `licenses/ponytail-MIT.txt`. `council` and `catch-up` use `t3dotgg/tstack` (`licenses/tstack-MIT.txt`). `catch-up` also uses `ketchup` (`licenses/ketchup-MIT.txt`). `loop-on-ci`, `fix-ci`, `fix-merge-conflicts` and `deslop` come from `cursor/plugins` (`licenses/cursor-team-kit-MIT.txt`). A new skill directory without `CREDITS.md` fails the test `tests/test_skill_invariants.py` of the kit.
+Each skill directory has a `CREDITS.md`. For an adapted skill, it names the upstream source, the upstream path, the upstream version and commit, and the licence, and it lists the changes from that upstream commit in two to five bullets. The upstream licence text is in `licenses/mattpocock-skills-MIT.txt` of this package, and `THIRD_PARTY_NOTICES.md` names the source. The skill `show-me` and the visual menu of `pr` come from `humanlayer/skills`, with credit to Dex Horthy; that licence text is in `licenses/humanlayer-skills-MIT.txt`. The skill `skill-doctor` comes from `warpdotdev/common-skills`; that licence text is in `licenses/warp-common-skills-MIT.txt`. The skill `ponytail-audit` comes from `DietrichGebert/ponytail`; that licence text is in `licenses/ponytail-MIT.txt`. `council` and `catch-up` use `t3dotgg/tstack` (`licenses/tstack-MIT.txt`). `catch-up` also uses `ketchup` (`licenses/ketchup-MIT.txt`). `loop-on-ci`, `fix-ci`, `fix-merge-conflicts` and `deslop` come from `cursor/plugins` (`licenses/cursor-team-kit-MIT.txt`). `arena` and `sharpen` come from the `pstack` folder of the same project (`licenses/pstack-MIT.txt`). A new skill directory without `CREDITS.md` fails the test `tests/test_skill_invariants.py` of the kit.

@@ -185,14 +185,15 @@ if [ -d "$HOME/.pi/agent" ]; then
   done
 fi
 mkdir -p "$HOME/.local/bin"
-role_set_link="$HOME/.local/bin/herdr-role-set"
-if [ ! -e "$role_set_link" ] && [ ! -L "$role_set_link" ]; then
-  ln -sfn "$pi_src/scripts/role_set.py" "$role_set_link"
-  echo "link:    $role_set_link"
-elif other_kit_link "$role_set_link" "scripts/role_set.py"; then
-  ln -sfn "$pi_src/scripts/role_set.py" "$role_set_link"
-  echo "link:    $role_set_link"
-elif [ -L "$role_set_link" ] && python3 - "$role_set_link" "$src" "$dest" <<'PY'
+cli_link() { # <command> <path in the skill>
+  local path="$HOME/.local/bin/$1"
+  if [ ! -e "$path" ] && [ ! -L "$path" ]; then
+    ln -sfn "$pi_src/$2" "$path"
+    echo "link:    $path"
+  elif other_kit_link "$path" "$2"; then
+    ln -sfn "$pi_src/$2" "$path"
+    echo "link:    $path"
+  elif [ -L "$path" ] && python3 - "$path" "$src" "$dest" <<'PY'
 from pathlib import Path
 import sys
 
@@ -208,10 +209,13 @@ except (OSError, RuntimeError):
     sys.exit(1)
 sys.exit(0 if any(target.is_relative_to(root) for root in roots) else 1)
 PY
-then
-  ln -sfn "$pi_src/scripts/role_set.py" "$role_set_link"
-  echo "link:    $role_set_link"
-else
-  echo "kept:    $role_set_link exists and is not a link of this kit" >&2
-fi
+  then
+    ln -sfn "$pi_src/$2" "$path"
+    echo "link:    $path"
+  else
+    echo "kept:    $path exists and is not a link of this kit" >&2
+  fi
+}
+cli_link herdr-role-set scripts/role_set.py
+cli_link herdr-place scripts/place.py
 echo "Start a new session, or run /reload in pi, to load the skill."

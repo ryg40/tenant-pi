@@ -57,7 +57,8 @@ function readRule(path, extraFlags = 0) {
 const quote = path => "'" + path.replace(/'/g, "'\\''") + "'";
 
 const NEXT_TURN = "agy reads its rules before each turn, so a change counts from the next turn, also in a running session.";
-const INSTALL = "The next kit install (install.sh with the module agy, or scripts/kit_agy.py apply) sets the link again.";
+const INSTALL = "The next kit install with the module agy sets the link again: `install.sh --upgrade <profile> --with agy,<your other modules>`. "
+	+ "Name each module and AWS row that you use: the run removes the agy links and sandbox rules of a module that you leave out, and turns off an AWS row that you leave out.";
 
 function kitFile(path) {
 	try { return readFileSync(path, "utf8"); } catch { return undefined; }

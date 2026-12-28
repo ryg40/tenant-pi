@@ -238,6 +238,7 @@ Exit 3 means the call did not reach `HOST` or lost its answer; nothing was writt
 
 ## Optional Sheprd link
 
+The kit no longer tests Sheprd. The link is off by default.
 Only when `create` printed `"sheprd": "connected"`: give the owner the URL, and after `outcome`, run `{{LOCAL_FEEDBACK_COMMAND}} close`.
 
 ## Rules

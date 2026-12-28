@@ -1,0 +1,3 @@
+interface:
+  display_name: "Arena"
+  short_description: "Several models answer one open question, one merged result"

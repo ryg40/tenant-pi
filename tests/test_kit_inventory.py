@@ -126,7 +126,8 @@ class InventoryTests(unittest.TestCase):
         local_bin = self.home / ".local/bin"
         local_bin.mkdir(parents=True)
         (local_bin / "okknow").symlink_to(ROOT / "packages/okknow/skills/okknow/scripts/okknow")
-        (local_bin / kit_inventory.HERDR_LINK[0]).symlink_to(tenantext / kit_inventory.HERDR_LINK[1])
+        for command, file in kit_inventory.HERDR_LINKS:
+            (local_bin / command).symlink_to(tenantext / file)
         # The Walkr commands and the shared skills, but not the Claude Code and Codex skills of the setup.
         for command, file in kit_inventory.WALKR_LINKS:
             (local_bin / command).symlink_to(ROOT / "packages/walkr/src" / file)

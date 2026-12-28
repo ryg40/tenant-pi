@@ -233,7 +233,8 @@ async function dialogReason(script, input) {
 	// stop_hook_active is the primary loop guard. Named tasks can inherit a coordinator pane.
 	if (input.stop_hook_active !== false || input.agent_id ||
 		(input.agent_type !== undefined && input.agent_type !== "coordinator")) return;
-	if (!input.last_assistant_message.includes("**[")) return;
+	// Only a cheap filter before the fork: each report holds one of these lines. The shared module decides (dialog.ts).
+	if (!/^(?:\*\*(?:REPORT|OUTCOME)\b|## (?:Owner|Agent|Next|✓ Done|✗ Failed|» Running|! Blocked|\? Not verified)$)/m.test(input.last_assistant_message)) return;
 	return new Promise((resolve) => {
 		const check = fork(script, { detached: true, stdio: "ignore" });
 		let reason;

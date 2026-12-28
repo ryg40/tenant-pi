@@ -1,6 +1,6 @@
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { closeSync, constants, fstatSync, openSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { closeSync, constants, existsSync, fstatSync, openSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { codexMeterEnabled, withUserDir, writePrivateJson } from "./quota-meters.mjs";
 
@@ -101,10 +101,9 @@ function update(cache, change, publishing = false, observing = false) {
 				// A completed collection can wait out a burst of writers. Keep the shorter render and claim budget.
 				const waitMs = publishing ? 150 : 50;
 				const options = { stdio: ["ignore", "ignore", "ignore", fd], timeout: waitMs + 50, killSignal: "SIGKILL" };
-				let lock = spawnSync("/usr/bin/flock", ["-w", String(waitMs / 1000), "3"], options);
-				if (lock.error?.code === "ENOENT") {
-					lock = spawnSync("python3", ["-IS", "-c", "import fcntl; fcntl.flock(3, fcntl.LOCK_EX)"], { ...options, timeout: 1000 });
-				}
+				// No failed start: on macOS, its short-lived child can still hold the lock.
+				const lock = existsSync("/usr/bin/flock") ? spawnSync("/usr/bin/flock", ["-w", String(waitMs / 1000), "3"], options)
+					: spawnSync("python3", ["-IS", "-c", "import fcntl; fcntl.flock(3, fcntl.LOCK_EX)"], { ...options, timeout: 1000 });
 				if (lock.status !== 0) return;
 				const path = join(dir, cache.name + ".json");
 				const previous = previousReading(path, cache, observing);

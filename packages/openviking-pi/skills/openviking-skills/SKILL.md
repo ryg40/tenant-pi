@@ -14,6 +14,8 @@ description: >
   helper files, and which local skills must stay local.
 ---
 
+<!-- The tenant-pi kit changed this file: Reduced tool set of a kit pane. See ../../README.md. -->
+
 # OpenViking Skills
 
 OpenViking stores skills as data, the same way it stores memories, so a skill
@@ -28,6 +30,12 @@ Each skill is a directory holding `SKILL.md` plus optional helper files
 The tools may carry a harness prefix (`mcp__openviking__add_skill`,
 `openviking_add_skill`); they are the same tools. `viking://` URIs are database
 paths: never pass them to local file tools or shell commands.
+
+A Pi pane that the kit starts offers only `find`, `search`, `read` and
+`rule_search`; a coordinator also has `remember` and `forget`. Any other tool
+that is missing there, such as `add_skill`, is no fault of the server. To get
+all tools, start a new pane with `OPENVIKING_PI_TOOLS=` (empty) before the
+`spawn.py` command (`herdr` skill, `SPAWN.md`, "Smaller session starts").
 
 ## Find a skill
 
@@ -193,8 +201,9 @@ of that skill.
 - Never put credentials in a SKILL.md; the shared root is visible to the whole
   account.
 - Searching and writing memories and resources are covered by the `openviking-memory` skill.
-- If the server has no `add_skill` tool (an older OpenViking), use
-  `ov skills add` when the CLI is installed; otherwise tell the user the server
-  needs an upgrade. Do not fall back to `write`, `edit`, or `add_resource`:
+- If `add_skill` is missing, use `ov skills add` when the CLI is installed.
+  Otherwise start a pane with all tools, as described at the top. Only when
+  such a session has no `add_skill` either is the server too old: tell the user
+  that it needs an upgrade. Do not fall back to `write`, `edit`, or `add_resource`:
   under the user's own root they are refused, and under `viking://agent/skills`
   a write lands as an ordinary file that never goes through installation.

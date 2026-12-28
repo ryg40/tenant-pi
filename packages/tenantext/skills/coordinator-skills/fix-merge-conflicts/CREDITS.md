@@ -16,5 +16,5 @@ The frontmatter `name` is the upstream one. The file `agents/openai.yaml` is new
 
 - New first steps: name the operation that runs, keep the earlier changes of the user, and read the commits of both sides.
 - Two intents that exclude each other follow the goal of the merge, or the user decides. Upstream takes the variant that compiles.
-- New proof: the changes of each side against the result, also in files that merged without a conflict.
+- New proof: the changes of each side against the result, also in files that merged without a conflict. Git makes the automatic merge again, and the agent accounts for each difference.
 - The skill ends the merge with a commit. It never pushes or forces, and an abort or a reset needs a word of the user. Upstream stops after the staging.

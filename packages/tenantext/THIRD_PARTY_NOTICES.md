@@ -106,7 +106,7 @@ The full upstream license text is in [`licenses/ketchup-MIT.txt`](licenses/ketch
 
 ## `cursor-team-kit` from `cursor/plugins`
 
-The skills `loop-on-ci`, `fix-ci`, `fix-merge-conflicts` and `deslop` in `skills/coordinator-skills/` are adapted from the skills of the same names. Each `CREDITS.md` lists the changes.
+The skills `workflow-from-chats`, `loop-on-ci`, `fix-ci`, `fix-merge-conflicts` and `deslop` in `skills/coordinator-skills/` are adapted from the skills of the same names. Each `CREDITS.md` lists the changes.
 
 - Project: https://github.com/cursor/plugins
 - Upstream path: `cursor-team-kit/skills`
@@ -116,4 +116,18 @@ The skills `loop-on-ci`, `fix-ci`, `fix-merge-conflicts` and `deslop` in `skills
 
 The full upstream license text is in [`licenses/cursor-team-kit-MIT.txt`](licenses/cursor-team-kit-MIT.txt).
 
-This repository does not depend on the upstream package. It ships only these four skills.
+This repository does not depend on the upstream package. It ships only these five skills.
+
+## `pstack` from `cursor/plugins`
+
+The skills `arena` and `sharpen` in `skills/coordinator-skills/` are adapted from the skills of the same names. Each `CREDITS.md` lists the changes.
+
+- Project: https://github.com/cursor/plugins
+- Upstream path: `pstack/skills`
+- Upstream commit: `3f7f415a493a0d5d42c8a178469f0146e8e7f6a1`
+- License: MIT
+- Copyright: 2026 Lauren Tan
+
+The full upstream license text is in [`licenses/pstack-MIT.txt`](licenses/pstack-MIT.txt).
+
+This repository does not depend on the upstream package. It ships only these two skills.

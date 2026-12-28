@@ -8,6 +8,11 @@ import {
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { test, type TestContext } from "node:test";
+import { plainPaint } from "../extensions/ops-footer/paint.ts";
+import { quotaRows } from "../extensions/ops-footer/render.ts";
+import { accountText } from "./footer-fixtures.ts";
+import type { LimitsSnapshot } from "../extensions/ops-footer/types.ts";
+import { quotaView } from "../extensions/ops-footer/view.ts";
 
 const claudeCodeDir = join(import.meta.dirname, "..", "claude-code");
 const statuslineScript = join(claudeCodeDir, "scripts", "statusline-pi-footer.mjs");
@@ -467,4 +472,64 @@ test("Claude status line shows no Google meter when the reading path is a link t
 	const rows = google.rows();
 	assert.ok(rows.some(antigravityMeter), "control: the Antigravity meter shows");
 	assert.ok(!rows.some(googleMeter), rows.join("\n"));
+});
+
+/** Slot 1 live; slots 2 and 3 saved with expired tokens; slot 2 has a usage reading of the given age. Lookups select one slot by its label. */
+function expiredSlotRows(t: TestContext, readingAgeMs: number) {
+	const root = scratch(t);
+	const stub = writeTenantextStub(root);
+	writeFileSync(
+		join(stub, "extensions", "ops-footer", "layouts", "index.ts"),
+		'export const defaultLayout = "v4";\nexport const layouts = { v4: (data: { anthropic?: unknown }) => ({ above: [], below: [JSON.stringify(data.anthropic ?? null)] }) };\n',
+	);
+	const now = Date.now();
+	const slotDirs = ["2", "3"].map((n) => join(root, "slots", n));
+	for (const dir of slotDirs) {
+		mkdirSync(dir, { recursive: true });
+		writeFileSync(join(dir, ".credentials.json"), JSON.stringify({ claudeAiOauth: { accessToken: "fixture-old", expiresAt: now - 60_000 } }));
+	}
+	mkdirSync(join(stub, "shared"), { recursive: true });
+	// The stub store keeps the real mark rule of the shared module.
+	const realStore = JSON.stringify(join(import.meta.dirname, "..", "shared", "claude-accounts.mjs"));
+	writeFileSync(
+		join(stub, "shared", "claude-accounts.mjs"),
+		`export { loginExpiredMark } from ${realStore};\nexport const accountsRoot = () => ".";\nexport const readState = () => ({ switchedAt: 0 });\nexport const slotSources = () => [{ slot: "1", active: true, accountKey: "a1" }, { slot: "2", active: false, accountKey: "a2", configDir: ${JSON.stringify(slotDirs[0])} }, { slot: "3", active: false, accountKey: "a3", configDir: ${JSON.stringify(slotDirs[1])} }];\n`,
+	);
+	const cacheDir = join(root, "cache", "claude-pi-footer");
+	mkdirSync(cacheDir, { recursive: true });
+	const futureIso = new Date(now + 3600_000).toISOString();
+	writeFileSync(join(cacheDir, "usage-2.json"), JSON.stringify({ at: now - readingAgeMs, attemptAt: now, account: "a2", limits: [{ kind: "weekly_all", percent: 45, resets_at: futureIso }] }));
+
+	const { result } = runStatusline(root, stub, {
+		session_id: "expired-slot",
+		cost: { total_duration_ms: 1000 },
+		rate_limits: { seven_day: { used_percentage: 40, resets_at: Math.floor(now / 1000) + 3600 } },
+	});
+	const limits = JSON.parse(result.stdout) as LimitsSnapshot;
+	const view = quotaView(limits, now);
+	const rows = quotaRows(view, 120, plainPaint, () => false, now);
+	return {
+		slot: (label: string) => limits.accounts.find((a) => a.label === label),
+		row: (label: string) => accountText(rows.map(r => r.text), label),
+		view,
+	};
+}
+
+test("Claude status line shows an expired slot login as `login expired` after its stale reading, or alone, never `error`", (t) => {
+	const { slot, row, view } = expiredSlotRows(t, 3 * 3600_000);
+	const withReading = slot("Claude2")!, empty = slot("Claude3")!;
+	assert.deepEqual([withReading.state, withReading.expired ?? false, withReading.windows.map((w) => w.percent)], ["unknown", true, [55]]);
+	assert.deepEqual([empty.state, empty.expired ?? false, empty.windows], ["unknown", true, []]);
+	const row2 = row("Claude2"), row3 = row("Claude3");
+	assert.ok(row2.includes("55%") && row2.includes("login expired") && !row2.includes("error"));
+	assert.ok(row3.includes("login expired") && !row3.includes("error"));
+	assert.equal(view.stale, false);
+});
+
+test("Claude status line shows a fresh reading of an expired slot login as ok, with no `login expired` mark", (t) => {
+	const { slot, row } = expiredSlotRows(t, 60_000);
+	const fresh = slot("Claude2")!;
+	assert.deepEqual([fresh.state, fresh.expired ?? false, fresh.windows.map((w) => w.percent)], ["ok", false, [55]]);
+	const row2 = row("Claude2");
+	assert.ok(row2.includes("55%") && !row2.includes("login expired") && !row2.includes("error"));
 });

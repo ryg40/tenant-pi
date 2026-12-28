@@ -1,7 +1,7 @@
 /**
- * The reader of the report forms of the dummies skill: "Compact report syntax 2" (section 6 of REPORT.md),
- * "Detailed report syntax 2" (DETAILED.md section 3), and the older "Detailed report syntax 1" that sessions which
- * started before the change still write. This module is the only place that knows the syntax.
+ * The reader of the report forms of the dummies skill: "Compact report syntax 2" and "Detailed report syntax 2"
+ * (both in SYNTAX.md of the skill), and the older "Detailed report syntax 1" that sessions which started before the
+ * change still write.
  * It reads text and session entries; it has no side effect.
  */
 
@@ -13,13 +13,14 @@ const OUTCOME = /^\*\*OUTCOME\*\* \S(?:.*\S)?$/;
 const ITEM = /^- \*\*\[([1-9][0-9]*)\]\*\* (Done|Failed|Unverified|Running|Blocked|Proposal|Needs approval|Retired): \S(?:.*\S)?$/;
 const WARNING = /^\*\*Warning:\*\* \S(?:.*\S)?$/;
 const NEXT = /^\*\*Next:\*\*$/;
-export const ACTION = /^- \*\*\[([a-z]+)\]\*\* (Agent|Owner decides|Owner)(?:, ([^:]+))?: (\S(?:.*\S)?)$/;
+// A condition holds no colon, except one between two digits: a time such as 08:45.
+export const ACTION = /^- \*\*\[([a-z]+)\]\*\* (Agent|Owner decides|Owner)(?:, ((?:[^:]|(?<=[0-9]):(?=[0-9]))+))?: (\S(?:.*\S)?)$/;
 const CONTEXT = /^ {4}- (\S(?:.*\S)?)$/;
 const NONE = /^\*\*Next:\*\* None\. \S(?:.*\S)?$/;
 // Detailed report syntax 1. A heading of level 2, the Next heading, its action and none lines, and the page entry line.
 const HEADING = /^## \S/;
 const DETAILED_NEXT = "## Next";
-const DETAILED_ACTION = /^- \*\*\[([A-Z]+)\]\*\* (Agent|Owner decides|Owner)(?:, ([^:]+))?: (\S(?:.*\S)?)$/;
+const DETAILED_ACTION = /^- \*\*\[([A-Z]+)\]\*\* (Agent|Owner decides|Owner)(?:, ((?:[^:]|(?<=[0-9]):(?=[0-9]))+))?: (\S(?:.*\S)?)$/;
 const DETAILED_NONE = /^None\. \S(?:.*\S)?$/;
 const ADDED = /^added: \S/;
 // Detailed report syntax 2. The rule line, the two action headings and their action lines. A condition is in
@@ -28,8 +29,9 @@ const ADDED = /^added: \S/;
 const RULE = "---";
 const OWNER_HEADING = "## Owner";
 const AGENT_HEADING = "## Agent";
-export const OWNER_ACTION = /^- \*\*\[([A-Z]+)\]\*\* (?:\*([^:*]+):\* )?(Decide|Do): (\S(?:.*\S)?)$/;
-export const AGENT_ACTION = /^- \*\*\[([A-Z]+)\]\*\* (?:\*([^:*]+):\* )?(?!\*|(?:Agent|Owner decides|Owner|Decide|Do)[:,])(\S(?:.*\S)?)$/;
+export const OWNER_ACTION = /^- \*\*\[([A-Z]+)\]\*\* (?:\*((?:[^:*]|(?<=[0-9]):(?=[0-9]))+):\* )?(Decide|Do): (\S(?:.*\S)?)$/;
+export const AGENT_ACTION = /^- \*\*\[([A-Z]+)\]\*\* (?:\*((?:[^:*]|(?<=[0-9]):(?=[0-9]))+):\* )?(?!\*|(?:Agent|Owner decides|Owner|Decide|Do)[:,])(\S(?:.*\S)?)$/;
+const STATE_HEADING = /^## (?:✓ Done|✗ Failed|» Running|! Blocked|\? Not verified)$/;
 // The start of an action row of syntax 2. Below `## Owner` or `## Agent` it makes an action block, not a subject
 // heading of syntax 1. After the last block it makes the report ambiguous.
 const ROW_START = /^- \*\*\[[A-Z]+\]\*\*(?= )/;
@@ -56,7 +58,8 @@ const HIDDEN = /[^\P{Cc}\t]|[\p{Cf}\p{Zl}\p{Zp}]/u;
 
 export interface Action { label: string; actor: "Agent" | "Owner decides" | "Owner"; condition?: string; text: string; context?: string[] }
 export type Report =
-  | { status: "missing" }
+  /** `detail` names the mistake when the message is a report (meantReport). */
+  | { status: "missing"; detail: string }
   | { status: "ambiguous"; detail: string }
   | { status: "none" }
   | { status: "next"; items: ReadonlyMap<string, string>; actions: readonly Action[]; warning: boolean; unsafe: boolean };
@@ -159,7 +162,7 @@ function parseDetailed2(lines: readonly string[], warning: boolean): Report {
   }
   let last = lines.length - 1;
   while (!HEADING.test(lines[last])) last--;
-  if (last !== sections[sections.length - 1]) return { status: "missing" };
+  if (last !== sections[sections.length - 1]) return { status: "missing", detail: "a ## heading after the Owner and Agent sections" };
   let rule = sections[0] - 1;
   if (rule >= 0 && EMPTY.test(lines[rule])) rule--;
   if (rule < 0 || lines[rule] !== RULE) return { status: "ambiguous", detail: "no --- line before the actions" };
@@ -207,6 +210,29 @@ function hasSyntax2Block(lines: readonly string[]): boolean {
   });
 }
 
+/** A message with no action block and no `## Next` heading. */
+function missingRows(lines: readonly string[]): Report {
+  return { status: "missing", detail: lines.includes(OWNER_HEADING) || lines.includes(AGENT_HEADING)
+    ? "no action row below the Owner or Agent heading" : "no Owner, Agent or Next heading with the next actions" };
+}
+
+/**
+ * True when the writer meant a report, also a broken one. A heading `Next`, `Owner` or `Agent` alone is no proof: an
+ * ordinary answer can hold it. The proof is a compact head line, a state heading of the detailed form, or an action
+ * heading with an action row below it or its `---` line above it. Below `---`, `## Next` also needs the word None.
+ */
+export function meantReport(text: string): boolean {
+  const { lines } = readableLines(text);
+  return lines.some((line, i) => {
+    if (REPORT.test(line) || OUTCOME.test(line) || STATE_HEADING.test(line)) return true;
+    const next = line === DETAILED_NEXT;
+    if (!next && line !== OWNER_HEADING && line !== AGENT_HEADING) return false;
+    const above = lines[i > 0 && EMPTY.test(lines[i - 1]) ? i - 2 : i - 1];
+    const below = lines[i + 1 < lines.length && EMPTY.test(lines[i + 1]) ? i + 2 : i + 1] ?? "";
+    return LATE_ROW.test(below) || above === RULE && (!next || /^None\b/.test(below));
+  });
+}
+
 /**
  * Parse a detailed message, for a message with no compact head line. A message with an action block below
  * `## Owner` or `## Agent` is detailed syntax 2; with a `## Next` line too, it mixes the two syntaxes and is
@@ -220,13 +246,13 @@ function parseDetailed(lines: readonly string[], warning: boolean): Report {
     if (nexts.length > 0) return { status: "ambiguous", detail: "a Next heading and an Owner or Agent action block" };
     return parseDetailed2(lines, warning);
   }
-  if (nexts.length === 0) return { status: "missing" };
+  if (nexts.length === 0) return missingRows(lines);
   if (lines.some(line => HIDDEN.test(line))) return { status: "ambiguous", detail: "a control, format or separator character in the text" };
   if (nexts.length > 1) return { status: "ambiguous", detail: "two Next headings" };
   const next = nexts[0];
   let last = lines.length - 1;
   while (!HEADING.test(lines[last])) last--;
-  if (last !== next) return { status: "missing" };
+  if (last !== next) return { status: "missing", detail: "a ## heading after the Next section" };
   const first = headline(lines);
   if (!isParagraph(lines[first])) return { status: "ambiguous", detail: "no result paragraph before the first heading" };
   const actions: Action[] = [];
@@ -305,7 +331,7 @@ export function parseReport(text: string): Report {
   }
   if (items.size === 0) return { status: "ambiguous", detail: "no report items" };
   if (stage === 3) return { status: "none" };
-  if (stage < 2) return { status: "missing" };
+  if (stage < 2) return { status: "missing", detail: "no **Next:** line below the report line" };
   if (actions.length === 0) return { status: "ambiguous", detail: "next line with no action below it" };
   return { status: "next", items, actions, warning, unsafe };
 }

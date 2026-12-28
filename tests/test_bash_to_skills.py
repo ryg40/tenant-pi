@@ -106,6 +106,44 @@ class BashToSkillsTest(unittest.TestCase):
         for secret in secrets:
             self.assertNotIn(secret, written)
 
+    def test_a_line_that_can_hold_a_secret_goes_as_a_whole(self):
+        password, token = "pass" + "word", "to" + "ken"
+        name = f"API_{token}".upper()
+        table = [  # (text, what stays)
+            (f"--no-auth-cache --{password} MARKER", ""),
+            (f'--no-auth-cache --{password} "one MARKER"', ""),
+            (f'["--{password}","MARKER"]', ""),
+            (f'["--{password}", "MARKER"]', ""),
+            (f'Use --{password} "MARKER". Never push.\nAsk first.', "\nAsk first."),
+            (f"--{password} ab\"c d MARKER\"", ""),
+            (f"setx {name} MARKER", ""),
+            (f"set -gx {name} MARKER\nNever push.", "\nNever push."),
+            (f"ENV {name} MARKER", ""),
+            (f'{{\n"{password}": "one", "{token}":\n"MARKER"\n}}\nNever push.', "\nNever push."),
+            (f'{{\n  "{password}": "one", "{token}":\n  "MARKER"\n}}', "\n}"),
+            (f"{password}: MARKER/docs", ""),
+            (f"--{password} 'one\nMARKER'\nNever push.", "\nNever push."),
+            (f"--{password} \\\nMARKER\nNever push.", "\nNever push."),
+            (f'"{password}": [\n"one",\n"MARKER"\n]\nNever push.', "\nNever push."),
+            (f"{password}: \"one\nMARKER", ""),
+            (json.dumps(f"Go.\n--{token} MARKER\nNever push."), '\\nNever push."'),
+            ("Use --no-auth.\nNever push.", "Use --no-auth.\nNever push."),
+        ]
+        code = ("import sys; sys.path.insert(0, sys.argv[1]); import analyze, json\n"
+                "print(json.dumps([analyze.Scrubber()(text) for text in json.load(sys.stdin)]))")
+        result = subprocess.run([sys.executable, "-B", "-c", code, str(SKILLS / "bash-to-skills/scripts")],
+                                input=json.dumps([text for text, _ in table]),
+                                capture_output=True, text=True, timeout=30)
+        self.assertEqual(0, result.returncode, result.stderr)
+        marker = "<line left out: may hold a secret>"
+        for (text, stays), found in zip(table, json.loads(result.stdout)):
+            with self.subTest(text=text):
+                self.assertNotIn("MARKER", found)
+                self.assertTrue(found.endswith(stays))
+                if not stays:
+                    self.assertEqual(marker, found)
+                self.assertEqual("MARKER" in text, marker in found)
+
     def test_a_run_writes_below_the_output_folder_and_nowhere_else(self):
         write_sessions(self.root, ["python3 scripts/check.py --all && git status", "git add -A && git commit -m x"])
         out = self.root / "out"

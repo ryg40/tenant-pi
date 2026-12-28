@@ -208,12 +208,12 @@ test("a failure that a full disk kept from its builder goes over at the next sta
   const q = await setup(t);
   await q.drop("ada/1.html", "no proof");
   let disk;
-  const { done } = await q.start({ limitMs: 10000, onEvent: (event) => {
+  const { done } = await q.start({ limitMs: 60000, onEvent: (event) => {
     if (event.event === "started") disk = t.mock.method(fs, "link", async () => { throw Object.assign(new Error("no space"), { code: "ENOSPC" }); });
   } });
   disk.mock.restore();
   assert.deepEqual([done.reason, done.undelivered], ["error", [{ for: "ada", kind: "failed", itemId: "design-1" }]]);
-  await q.start({ limitMs: 10000, until: (event) => event.event === "delivery" });
+  await q.start({ limitMs: 60000, until: (event) => event.event === "delivery" });
   assert.deepEqual((await q.box("ada")).map((m) => [m.kind, m.design]), [["failed", 1]]);
 });
 

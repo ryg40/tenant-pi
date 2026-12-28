@@ -2,11 +2,13 @@
 // Stop hook for Antigravity CLI (agy): the carried goal of a coordinator (packages/tenantext/extensions/goal/carry.ts).
 // A coordinator handoff gives the goal of the owner to the new coordinator. At each turn end of that coordinator this
 // hook gives the goal back to the model with the text of the Pi extension, until a GOAL-MET line, and applies a typed
-// `/carried-goal status|pause|resume|clear` line of the owner (the skill carried-goal). It does nothing outside a
-// coordinator terminal of the Herdr app. Every fault prints {"decision":"stop"}: the turn ends.
+// `/carried-goal status|pause|resume|clear` line of the owner (the skill carried-goal). At the context limit of the owner
+// it orders the handoff first (packages/tenantext/extensions/goal/limit.ts). It does nothing outside a
+// coordinator terminal of the Herdr app and in an `agy -p` run, which inherits that terminal. Every fault prints {"decision":"stop"}: the turn ends.
 import { readFileSync, realpathSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { printRun } from "./print-run.mjs";
 
 const STOP = { decision: "stop" };
 const MAX_INPUT = 4 * 1024 * 1024;
@@ -23,7 +25,7 @@ async function readInput() {
 }
 
 async function decide(input) {
-	if (!process.env.HC_TERMINAL_ID) return STOP;
+	if (!process.env.HC_TERMINAL_ID || printRun()) return STOP;
 	const here = dirname(realpathSync(fileURLToPath(import.meta.url)));
 	const carry = await import(pathToFileURL(join(here, "..", "..", "tenantext", "extensions", "goal", "carry.ts")).href);
 	const me = await carry.whereAmI(String(input.conversationId ?? "")); // first: a task pane reads no transcript
@@ -39,10 +41,17 @@ async function decide(input) {
 	}
 	// An interrupt of the owner (Esc), an error, a token budget or an invocation limit of agy ends the turn.
 	if (/CANCEL|ERROR|MAX_|HALTED/.test(String(input.terminationReason ?? ""))) return STOP;
-	const found = await carry.held(me);
-	if (!found) return STOP;
-	const out = await carry.decide(me, carry.agyTurn(text, path, input, found.goal), found);
-	return out.hold ? { decision: "continue", reason: out.hold } : STOP;
+	const goal = async () => {
+		const found = await carry.held(me);
+		if (!found) return STOP;
+		const out = await carry.decide(me, carry.agyTurn(text, path, input, found.goal), found);
+		return out.hold ? { decision: "continue", reason: out.hold } : STOP;
+	};
+	const limit = await import(pathToFileURL(join(here, "..", "..", "tenantext", "extensions", "goal", "limit.ts")).href);
+	// A subagent has its own conversation in the terminal of the coordinator: no order for it.
+	const due = async () => (input.rootConversationId ?? input.conversationId) === input.conversationId
+		? limit.handoffOrder(String(input.conversationId ?? ""), () => carry.agyTokens(text)) : undefined;
+	return limit.limitFirst(String(input.finalModelOutput ?? ""), goal, due, reason => ({ decision: "continue", reason }));
 }
 
 let output = STOP;

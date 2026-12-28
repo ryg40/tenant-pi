@@ -9,8 +9,11 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 
 import {
-	COMMIT_MISS_LIMIT, filteredState, loadPlugin, parseTranscript, stepsToTurns, sweepIdleCommits, withStateLock, writeState,
+	loadHookConfig,
+	COMMIT_MISS_LIMIT, REQUIRED_PLUGIN_MODULES, filteredState, loadPlugin, parseTranscript, pluginModuleDir,
+	pluginRoot, stepsToTurns, sweepIdleCommits, withStateLock, writeState,
 } from "../hooks/openviking-lib.mjs";
+import { applyInputFilters, compileInputFilters } from "../../openviking-pi/shared/input-filters.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const hooks = join(here, "..", "hooks");
@@ -42,43 +45,192 @@ test("transcript conversion keeps the user text and the final assistant text of 
 	);
 });
 
-test("OpenViking loads lib first and falls back to scripts/shared in an older plugin", async () => {
-	const root = await mkdtemp(join(tmpdir(), "agy-ov-layout-"));
-	const saved = process.env.AGY_OV_PLUGIN_ROOT;
-	process.env.AGY_OV_PLUGIN_ROOT = root;
-	try {
-		for (const layout of ["scripts/shared", "lib"]) {
-			const dir = join(root, layout);
-			await mkdir(dir, { recursive: true });
-			const modules = ["agent-hook-runtime", "session-model", "capture-utils", "input-filters"];
-			for (const [index, name] of modules.entries()) {
-				await writeFile(join(dir, name + ".mjs"), `export const source${index} = "${layout}";\n`);
-			}
-			const plugin = await loadPlugin();
-			for (const index of modules.keys()) assert.equal(plugin[`source${index}`], layout);
-		}
-	} finally {
-		if (saved === undefined) delete process.env.AGY_OV_PLUGIN_ROOT;
-		else process.env.AGY_OV_PLUGIN_ROOT = saved;
-		await rm(root, { recursive: true, force: true });
+// A complete plugin of the installer: the MCP proxy and the hook modules (write_plugin_dir in tests/test_kit_agy.py).
+async function writeFakePlugin(root, relDir, { tag = "fake", omit = [], proxy = true } = {}) {
+	if (proxy) {
+		await mkdir(join(root, "servers"), { recursive: true });
+		await writeFile(join(root, "servers", "mcp-proxy.mjs"), "// fake proxy\n");
 	}
-});
+	const dir = join(root, relDir);
+	await mkdir(dir, { recursive: true });
+	const modules = {
+		"agent-hook-runtime.mjs": `export const layoutTag = ${JSON.stringify(tag)}; export function loadAgentHookConfig() { return {}; }\n`,
+		"session-model.mjs": `export function deriveHarnessSessionId(prefix, id) { return prefix + id; }\nexport function isBypassed() { return false; }\n`,
+		"capture-utils.mjs": `export function isCaptureEnabled() { return true; }\nexport function shapeCaptureParts(parts) { return { parts }; }\n`,
+		"input-filters.mjs": `export function compileInputFilters() { return { rules: [] }; }\nexport function applyInputFilters(text) { return { dropped: false, text }; }\n`,
+		"pending-queue.mjs": `export async function replayPending() { return { replayed: 0, failed: 0 }; }\n`,
+	};
+	for (const name of [...REQUIRED_PLUGIN_MODULES, "pending-queue.mjs"]) {
+		if (omit.includes(name)) continue;
+		await writeFile(join(dir, name), modules[name]);
+	}
+}
 
-test("each OpenViking hook fails open when the plugin folder is gone", async () => {
+async function writeMarketplace(home, marketDir, pluginRelPath, { sourceType = "directory" } = {}) {
+	const pluginsDir = join(home, ".claude", "plugins");
+	await mkdir(pluginsDir, { recursive: true });
+	const source = sourceType === "directory"
+		? { source: "directory", path: marketDir }
+		: { source: sourceType, repo: "example/openviking" };
+	await writeFile(join(pluginsDir, "known_marketplaces.json"), JSON.stringify({
+		openviking: { source, installLocation: marketDir },
+	}, null, 2));
+	await mkdir(join(marketDir, ".claude-plugin"), { recursive: true });
+	await writeFile(join(marketDir, ".claude-plugin", "marketplace.json"), JSON.stringify({
+		name: "openviking",
+		plugins: [{ name: "openviking-memory", source: pluginRelPath }],
+	}, null, 2));
+}
+
+test("each OpenViking hook fails open and logs to stderr when the plugin folder is gone or incomplete", async () => {
 	const home = await mkdtemp(join(tmpdir(), "agy-ov-test-"));
 	const input = JSON.stringify({
 		conversationId: "conversation-1", cwd: home, lastUserInput: "a prompt", invocationNum: 0,
 		transcriptPath: join(home, "transcript.jsonl"),
 	});
 	try {
-		for (const name of ["openviking-capture.mjs", "openviking-session-start.mjs", "openviking-prompt-recall.mjs"]) {
-			const { code, stdout, stderr } = await runHook(name, input, {
-				HOME: home, AGY_OV_STATE_DIR: join(home, "state"), AGY_OV_PLUGIN_ROOT: join(home, "no-plugin"),
-			});
-			assert.equal(code, 0, `${name}: ${stderr}`);
-			const output = JSON.parse(stdout);
-			assert.ok(output && typeof output === "object" && !Array.isArray(output), name);
+		// Broken 0.4.5 cache missing agent-hook-runtime.mjs and input-filters.mjs.
+		const brokenCache = join(home, ".claude", "plugins", "cache", "openviking", "openviking-memory", "0.4.5");
+		await writeFakePlugin(brokenCache, join("scripts", "shared"), {
+			omit: ["agent-hook-runtime.mjs", "input-filters.mjs"],
+		});
+		for (const extraEnv of [{ AGY_OV_PLUGIN_ROOT: join(home, "no-plugin") }, { AGY_OV_PLUGIN_ROOT: "" }]) {
+			for (const name of ["openviking-capture.mjs", "openviking-session-start.mjs", "openviking-prompt-recall.mjs"]) {
+				const { code, stdout, stderr } = await runHook(name, input, {
+					HOME: home, AGY_OV_STATE_DIR: join(home, "state"), ...extraEnv,
+				});
+				assert.equal(code, 0, `${name}: ${stderr}`);
+				assert.match(stderr, /\[agy-openviking\]/, `${name}: expected stderr diagnostic`);
+				const output = JSON.parse(stdout);
+				assert.ok(output && typeof output === "object" && !Array.isArray(output), name);
+			}
 		}
+	} finally {
+		await rm(home, { recursive: true, force: true });
+	}
+});
+
+test("loadPlugin loads both 1.x (lib/) and legacy 0.x (scripts/shared/) plugin layouts", async () => {
+	const home = await mkdtemp(join(tmpdir(), "agy-ov-layouts-"));
+	try {
+		const v1 = join(home, "plugin-1x");
+		const v0 = join(home, "plugin-0x");
+		const mixed = join(home, "plugin-mixed");
+		await writeFakePlugin(v1, "lib", { tag: "v1-lib" });
+		await writeFakePlugin(v0, join("scripts", "shared"), { tag: "v0-shared" });
+		// Incomplete lib/ with complete scripts/shared/ falls back to scripts/shared/.
+		await writeFakePlugin(mixed, "lib", { tag: "bad-lib", omit: ["input-filters.mjs"] });
+		await writeFakePlugin(mixed, join("scripts", "shared"), { tag: "good-shared" });
+
+		const loadedV1 = await loadPlugin({ env: { AGY_OV_PLUGIN_ROOT: v1 }, home });
+		assert.equal(loadedV1.root, v1);
+		assert.equal(loadedV1.moduleDir, join(v1, "lib"));
+		assert.equal(loadedV1.layoutTag, "v1-lib");
+		assert.equal(typeof loadedV1.replayPending, "function");
+
+		const loadedV0 = await loadPlugin({ env: { AGY_OV_PLUGIN_ROOT: v0 }, home });
+		assert.equal(loadedV0.root, v0);
+		assert.equal(loadedV0.moduleDir, join(v0, "scripts", "shared"));
+		assert.equal(loadedV0.layoutTag, "v0-shared");
+		assert.equal(typeof loadedV0.compileInputFilters, "function");
+
+		const loadedMixed = await loadPlugin({ env: { AGY_OV_PLUGIN_ROOT: mixed }, home });
+		assert.equal(loadedMixed.moduleDir, join(mixed, "scripts", "shared"));
+		assert.equal(loadedMixed.layoutTag, "good-shared");
+	} finally {
+		await rm(home, { recursive: true, force: true });
+	}
+});
+
+test("pluginRoot follows priority: AGY_OV_PLUGIN_ROOT, marketplace directory source, then newest complete cache", async () => {
+	const home = await mkdtemp(join(tmpdir(), "agy-ov-priority-"));
+	try {
+		const cacheBase = join(home, ".claude", "plugins", "cache", "openviking", "openviking-memory");
+		const cache045 = join(cacheBase, "0.4.5");
+		const cache090 = join(cacheBase, "0.9.0");
+		const cache102 = join(cacheBase, "1.0.2");
+		const cache1010 = join(cacheBase, "1.0.10");
+		const marketDir = join(home, "openviking-examples");
+		const marketPlugin = join(marketDir, "agent-hook-plugin");
+		const overrideDir = join(home, "override-plugin");
+
+		await writeFakePlugin(cache045, join("scripts", "shared"), {
+			omit: ["agent-hook-runtime.mjs", "input-filters.mjs"],
+		});
+		await writeFakePlugin(cache090, join("scripts", "shared"), { tag: "cache-090" });
+		await writeFakePlugin(cache102, "lib", { tag: "cache-102" });
+		await writeFakePlugin(cache1010, "lib", { omit: ["input-filters.mjs"] });
+		await writeFakePlugin(marketPlugin, "lib", { tag: "market-104" });
+		await writeFakePlugin(overrideDir, "lib", { tag: "override" });
+		await writeMarketplace(home, marketDir, "./agent-hook-plugin");
+
+		// 1. AGY_OV_PLUGIN_ROOT wins when set and complete.
+		assert.equal(await pluginRoot({ env: { AGY_OV_PLUGIN_ROOT: overrideDir }, home }), overrideDir);
+
+		// 2. Without override, the in-place directory marketplace wins over cache.
+		assert.equal(await pluginRoot({ env: {}, home }), marketPlugin);
+
+		// 2b. Non-directory marketplace source is ignored in favor of newest complete cache (skipping incomplete 1.0.10).
+		await writeMarketplace(home, marketDir, "./agent-hook-plugin", { sourceType: "github" });
+		assert.equal(await pluginRoot({ env: {}, home }), cache102);
+
+		// 2c. Directory marketplace whose plugin lacks a required module is skipped in favor of newest complete cache.
+		await writeMarketplace(home, marketDir, "./agent-hook-plugin", { sourceType: "directory" });
+		await rm(join(marketPlugin, "lib", "agent-hook-runtime.mjs"));
+		assert.equal(await pluginRoot({ env: {}, home }), cache102);
+
+		// 3. Removing 1.0.2 falls back to complete legacy 0.9.0 (scripts/shared/), skipping incomplete 1.0.10 and 0.4.5.
+		await rm(cache102, { recursive: true, force: true });
+		assert.equal(await pluginRoot({ env: {}, home }), cache090);
+
+		// Non-cache installPath in installed_plugins.json is honored before cache when marketplace is incomplete.
+		const installedInPlace = join(home, "installed-in-place");
+		await writeFakePlugin(installedInPlace, "lib", { tag: "installed-in-place" });
+		await writeFile(join(home, ".claude", "plugins", "installed_plugins.json"), JSON.stringify({
+			version: 2,
+			plugins: {
+				"openviking-memory@openviking": [{ scope: "user", installPath: installedInPlace, version: "1.0.4" }],
+			},
+		}, null, 2));
+		assert.equal(await pluginRoot({ env: {}, home }), installedInPlace);
+	} finally {
+		await rm(home, { recursive: true, force: true });
+	}
+});
+
+test("pluginRoot and loadPlugin reject loudly when no folder holds all required modules or override is incomplete", async () => {
+	const home = await mkdtemp(join(tmpdir(), "agy-ov-fail-"));
+	try {
+		// Empty home.
+		await assert.rejects(() => pluginRoot({ env: {}, home }), /no complete OpenViking plugin found/);
+
+		// Only an incomplete 0.4.5 cache folder.
+		const cache045 = join(home, ".claude", "plugins", "cache", "openviking", "openviking-memory", "0.4.5");
+		await writeFakePlugin(cache045, join("scripts", "shared"), {
+			omit: ["agent-hook-runtime.mjs", "input-filters.mjs"],
+		});
+		assert.equal(await pluginModuleDir(cache045), null);
+		await assert.rejects(() => pluginRoot({ env: {}, home }), /0\.4\.5/);
+		await assert.rejects(() => loadPlugin({ env: {}, home }), /no complete OpenViking plugin found/);
+
+		// A newer folder without the MCP proxy is skipped, as the installer skips it. No pending queue is no defect.
+		const cacheBase = dirname(cache045);
+		const noQueue = join(cacheBase, "1.0.0");
+		await writeFakePlugin(noQueue, "lib", { tag: "no-queue", omit: ["pending-queue.mjs"] });
+		await writeFakePlugin(join(cacheBase, "1.1.0"), "lib", { proxy: false });
+		const loaded = await loadPlugin({ env: {}, home });
+		assert.deepEqual([loaded.root, loaded.layoutTag, loaded.replayPending], [noQueue, "no-queue", undefined]);
+		await assert.rejects(() => pluginRoot({ env: { AGY_OV_PLUGIN_ROOT: join(cacheBase, "1.1.0") }, home }), /mcp-proxy\.mjs/);
+
+		// Valid cache exists, but explicit AGY_OV_PLUGIN_ROOT is incomplete: must fail loudly without fallback.
+		const cache104 = join(home, ".claude", "plugins", "cache", "openviking", "openviking-memory", "1.0.4");
+		await writeFakePlugin(cache104, "lib");
+		const brokenOverride = join(home, "broken-override");
+		await writeFakePlugin(brokenOverride, "lib", { omit: ["input-filters.mjs"] });
+		await assert.rejects(
+			() => pluginRoot({ env: { AGY_OV_PLUGIN_ROOT: brokenOverride }, home }),
+			/AGY_OV_PLUGIN_ROOT.*input-filters\.mjs/,
+		);
 	} finally {
 		await rm(home, { recursive: true, force: true });
 	}
@@ -182,4 +334,22 @@ test("the commit sweep commits each sent batch once, never the current, a locked
 		setEnv(saved);
 		await rm(home, { recursive: true, force: true });
 	}
+});
+
+test("the hooks use the recall values of the kit: a notice is dropped, an <hc> wrapper goes, and a set variable or a value of the user wins", () => {
+	const plugin = (cfg) => ({ loadAgentHookConfig: () => Object.freeze({ recallQueryFilters: [], recallExcludeUris: [], profileTokenBudget: 10000, ...cfg }) });
+	const cfg = loadHookConfig(plugin(), "/", {});
+	assert.equal(cfg.profileTokenBudget, 2000);
+	assert.equal(cfg.recallExcludeUris.length, 3);
+	const { rules, errors } = compileInputFilters(cfg.recallQueryFilters);
+	assert.deepEqual(errors, []);
+	const query = (text) => { const { dropped, text: left } = applyInputFilters(text, rules, { role: "user" }); return dropped ? null : left; };
+	assert.equal(query("<task-notification>\n<status>done"), null);
+	assert.equal(query("  <herdr-task-notification id='1'>x</herdr-task-notification>"), null);
+	assert.equal(query('<hc from="t1">Read the task file.</hc>'), "Read the task file.");
+	const quote = "Why this?\n<task-notification>\n<status>done</status>\n</task-notification>\nExplain it.";
+	assert.equal(query(quote), quote);
+	assert.deepEqual(loadHookConfig(plugin(), "/", { OPENVIKING_RECALL_QUERY_FILTERS: "" }).recallQueryFilters, []);
+	assert.deepEqual(loadHookConfig(plugin({ recallExcludeUris: ["x"] }), "/", {}).recallExcludeUris, ["x"]);
+	for (const env of [{}, { OPENVIKING_PROFILE_TOKEN_BUDGET: "700" }]) assert.equal(loadHookConfig(plugin({ profileTokenBudget: 700 }), "/", env).profileTokenBudget, 700);
 });

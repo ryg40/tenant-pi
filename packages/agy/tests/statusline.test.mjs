@@ -2,6 +2,7 @@
 import assert from "node:assert/strict";
 import { setMeter } from "../../tenantext/shared/quota-meters.mjs";
 import { execFile, execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import {
 	appendFileSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync,
 } from "node:fs";
@@ -425,4 +426,67 @@ test("Claude slot row keeps the weekly chip and drops the session chip from mixe
 	const row = slotLimits({ slot: "2", accountKey: "a2" }, now, 60_000, false, dir);
 	assert.equal(row?.account.label, "Claude2");
 	assert.deepEqual(row?.account.windows.map(w => [w.name, w.percent]), [["7d", 70]]);
+});
+
+test("agy status line shows an expired saved Claude slot as `login expired`, drops reset windows, and keeps the group not stale", async t => {
+	const root = scratch(t);
+	const home = join(root, "home");
+	const stateHome = join(root, "state");
+	const cacheHome = join(root, "cache");
+	const claudeDir = join(home, ".claude");
+	const profile = join(home, ".pi", "profiles", "tenant-pi");
+	const store = join(stateHome, "claude-accounts");
+	const cacheDir = join(cacheHome, "claude-pi-footer");
+	const now = Date.now();
+	const futureIso = new Date(now + 3600_000).toISOString();
+	const pastIso = new Date(now - 60_000).toISOString();
+	const key = uuid => createHash("sha256").update(uuid).digest("hex").slice(0, 12);
+
+	mkdirSync(profile, { recursive: true });
+	writeFileSync(join(profile, "settings.json"), JSON.stringify({ extensions: ["extensions/anthropic-usage/index.ts"] }));
+	mkdirSync(store, { recursive: true });
+	writeFileSync(join(store, "state.json"), JSON.stringify({ active: "1", switchedAt: 0 }));
+
+	const writeLogin = (dir, uuid, token, expiresAt) => {
+		mkdirSync(dir, { recursive: true });
+		writeFileSync(join(dir, ".credentials.json"), JSON.stringify({ claudeAiOauth: { accessToken: token, expiresAt } }));
+		writeFileSync(join(dir, ".claude.json"), JSON.stringify({ oauthAccount: { accountUuid: uuid } }));
+	};
+	writeLogin(claudeDir, "fixture-account-1", "fixture-live-slot-login", now + 3600_000);
+	writeLogin(join(store, "1"), "fixture-account-1", "fixture-live-slot-login", now + 3600_000);
+	writeLogin(join(store, "2"), "fixture-account-2", "fixture-old-slot-login", now - 60_000);
+	writeLogin(join(store, "3"), "fixture-account-3", "fixture-old-slot-login", now - 60_000);
+
+	mkdirSync(cacheDir, { recursive: true });
+	writeFileSync(join(cacheDir, "usage-1.json"), JSON.stringify({
+		at: now - 60_000, attemptAt: now, account: key("fixture-account-1"),
+		limits: [{ kind: "weekly_all", percent: 40, resets_at: futureIso }],
+	}));
+	writeFileSync(join(cacheDir, "usage-2.json"), JSON.stringify({
+		at: now - 3 * 3600_000, attemptAt: now, account: key("fixture-account-2"),
+		limits: [{ kind: "weekly_all", percent: 45, resets_at: futureIso }],
+	}));
+	writeFileSync(join(cacheDir, "usage-3.json"), JSON.stringify({
+		at: now - 60_000, attemptAt: now, account: key("fixture-account-3"),
+		limits: [{ kind: "session", percent: 10, resets_at: futureIso }, { kind: "weekly_all", percent: 20, resets_at: pastIso }],
+	}));
+
+	const env = {
+		PATH: process.env.PATH, HOME: home, XDG_STATE_HOME: stateHome, XDG_CACHE_HOME: cacheHome,
+		CLAUDE_CONFIG_DIR: claudeDir, PI_FOOTER_PROFILE: profile,
+		PI_FOOTER_NO_REFRESH: "1", PI_FOOTER_WIDTH: "120", NO_COLOR: "1",
+	};
+	const result = await new Promise(resolve => {
+		const child = execFile(process.execPath, ["--no-warnings", script], { env, cwd: home, timeout: 10000 },
+			(error, stdout, stderr) => resolve({ code: error ? error.code ?? error.signal : 0, stdout, stderr }));
+		child.stdin.end("{}");
+	});
+	assert.equal(result.code, 0, result.stderr);
+	const lines = result.stdout.split("\n");
+	const row = label => lines.flatMap(l => l.split(" · ")).find(part => part.startsWith(`${label} `)) ?? "";
+	const liveRow = row("Claude1*"), row2 = row("Claude2"), row3 = row("Claude3");
+	assert.ok(liveRow && !liveRow.includes("login expired") && !liveRow.includes("error"), liveRow);
+	assert.ok(row2.includes("55%") && row2.includes("login expired") && !row2.includes("error"), row2);
+	assert.ok(row3.includes("login expired") && !/\d+%/.test(row3) && !row3.includes("error"), row3);
+	assert.equal(lines.some(l => /\bstale\b/.test(l)), false, result.stdout);
 });

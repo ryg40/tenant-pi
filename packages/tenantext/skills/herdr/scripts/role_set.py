@@ -33,7 +33,9 @@ A real --set run that stages no handoff for a live coordinator sends it one line
 models notice) when the coordinator is at its prompt, unless the record `notice-last.json` shows an equal send to the
 same coordinator session and no newer role models line in its transcript gives another choice (choice_key: two rows
 differ, and a fixed account and a name that follows the active account differ, also with the same launch today). The
-notice line has `action` "role_models"; `times` has `notice`. A dry run has `role_models` and
+notice line has `action` "role_models"; `times` has `notice`. A run that sends nothing because of an equal send prints
+that line with `skipped` "already_sent" and `outcome`, the outcome of that send (notice_outcome). A dry run has
+`role_models` and
 `role_models_text`, `table_roles` (the launch now of each table choice) and `start_refusal` (the text of a choice that
 Start cannot carry, or null). A real run with such a choice launches nothing (exit 1, `done` 0). In the full edition,
 agy_skip controls agy task and coordinator launches separately per space. Each enabled launch gets the same
@@ -73,8 +75,8 @@ sys.path.insert(0, HERE)
 import _common  # noqa: E402
 from _common import (CLOCK_SLACK, CORE_APP_HARNESS, EDITION_HARNESSES, PI_AGENTS, ROLES, core_coordinator_record,  # noqa: E402
                      core_error_kind, core_info, core_local, core_project, core_record, core_role,
-                     core_role_tab, exit_codes, hc, is_retired, make_name, move_coordinator_links, read_record,
-                     remove_record, skill_json, write_record)
+                     core_role_tab, exit_codes, hc, is_input_rule, is_retired, make_name, move_coordinator_links, panel_in,
+                     panel_open, read_record, remove_record, skill_json, write_record)
 import ask  # noqa: E402
 import handoff  # noqa: E402
 import model_table  # noqa: E402
@@ -109,12 +111,10 @@ SEND_LIMIT_SECONDS = 90
 # Claude Code reports `working` with "<count text> still running" (for example "1 shell still running")
 # after a completed turn while it waits for background tasks; in a turn the message is the tool detail.
 AWAITED_SUFFIX = " still running"
-HC_STATUS_MISMATCH_EXIT = 10
 # An agy pane gets the first message of spawn.py (the role prompt file) after the other actions of the run. The
 # startups can overlap, so one shared wait covers them all; the run does not wait for the turn.
 AGY_READY_SECONDS = 90
 AGY_POLL_SECONDS = 1
-HC_BLOCKED_EXIT = 9
 # The role models notice send runs in a background terminal of herdr-core (this script in a hidden mode) that writes
 # its outcome to a result file.
 SEND_HANDOFF_FLAG = "--send-handoff"
@@ -127,9 +127,8 @@ STAGE_HELLO_MAX = 64 * 1024
 STAGE_ECHO_SECONDS = 5
 STAGE_POLL_SECONDS = 0.1
 # The input box of Claude Code, Pi and agy is the lines between the last two rules of `─`; a screen with fewer than two
-# rules has no input box. A rule has at least STAGE_RULE_MIN `─` characters. The Pi editor writes
+# rules has no input box. A rule has at least INPUT_RULE_MIN `─` characters (_common.py). The Pi editor writes
 # `↑ <n> more` or `↓ <n> more` into a rule when rows of the input are out of view (editor.ts, createScrollBorder).
-STAGE_RULE_MIN = 10
 STAGE_SCROLL_MARK = re.compile(r"[↑↓] \d+ more")
 CLAUDE_HANDOFF_PREFIX = "/tenantext:handoff_coordinator"
 PLAIN_HANDOFF_PREFIX = "/handoff_coordinator"
@@ -143,12 +142,15 @@ FRAME_MAX = 16 << 20
 # types nothing and stages no hold. A reply with another exit code or kind is an uncertain outcome.
 TYPE_REFUSALS = {"needs_update": 1, "usage": 2, "not_found": 3, "machine_unknown": 4, "invalid_params": 6,
                  "blocked": 9, "status_mismatch": 10, "finished": 11, "draft_present": 13, "cancelled": 130}
+# The refusals of `hc send` before the core types a byte, in the same form. Each other failure is an uncertain delivery.
+SEND_REFUSALS = {**TYPE_REFUSALS, "draft_held": 12}
 TYPE_IF_STATES = ("idle", "working", "done")
 RESULT_FOLDER = "role-set"
 RESULT_KEEP_SECONDS = 7 * 86400
 NOTICE_RECORD = "notice-last.json"
 NOTICE_LOCK_SECONDS = 2  # a writer holds the lock of the record for milliseconds; a Start never waits longer
 NOTICE_OLDER = 8  # write_notice_record
+NOTICE_OUTCOMES = ("ok", "unknown")  # the outcomes of a send that keeps its entry (settle_notice_record)
 
 # Fixed model labels per role button (researcher covers scout).
 ROLE_MODELS = {
@@ -294,14 +296,14 @@ def bad_input(message):
 
 
 # The agy panes whose launch line is not written yet. An entry leaves the list only after its line is written, so a
-# failure line follows the lines of all panes. "result" holds (sent, error) once the outcome is known: the cleanup
-# reports that outcome and never sends again.
+# failure line follows the lines of all panes. "result" holds (first_message, error) once the outcome is known: the
+# cleanup reports that outcome and never sends again.
 _agy_pending = []
 
 
-def emit_agy_launch(entry, sent, error=None):
+def emit_agy_launch(entry, first_message, error=None):
     line = {"version": VERSION, "action": "launch", "terminal": entry["terminal"], "ok": True,
-            "role_prompt": spawn.prompt_path(entry["name"]), "first_message": "sent" if sent else "not sent"}
+            "role_prompt": spawn.prompt_path(entry["name"]), "first_message": first_message}
     if entry.get("agy_skip"):
         line["agy_skip"] = True
     if error:
@@ -311,8 +313,8 @@ def emit_agy_launch(entry, sent, error=None):
 
 def flush_agy_entry(entry):
     """Write the launch line of a pending agy entry, then remove the entry."""
-    sent, error = entry.get("result") or (False, "run stopped before the first message")
-    emit_agy_launch(entry, sent, error)
+    first_message, error = entry.get("result") or ("not sent", "run stopped before the first message")
+    emit_agy_launch(entry, first_message, error)
     _agy_pending.remove(entry)
 
 
@@ -749,7 +751,8 @@ def start_refusal(plan, roles, notice=None):
     Start uses the choice of each launch of the plan. With a planned handoff, it also uses the coordinator choice (the
     target of the handoff command) and each task role and reviewer slot (`roles=`). With the role models notice that
     the run plans (`notice`, plan_notice), it uses each role of the notice (notice_keys). A notice that the
-    run skips uses no choice. It refuses a choice that follows a row with no label shape (model_table.follow), a text
+    run skips, or that went out before, uses no choice. It refuses a choice that follows a row with no label shape
+    (model_table.follow), a text
     that does not read back as the launch and the row (guarded_text), and a launch that the table refuses
     (table_check). A table that is not valid refuses each Start, also with old labels only."""
     table, fault = run_table()
@@ -758,7 +761,7 @@ def start_refusal(plan, roles, notice=None):
     if table is None:
         return None  # no table file: no choice follows a row, and the texts are those of before the table
     launches = [item["role"] for item in plan["launch"]] + (["coordinator"] if plan["do_handoff"] else [])
-    texts = plan["do_handoff"] or bool(notice and "skip" not in notice)
+    texts = plan["do_handoff"] or bool(notice and "skip" not in notice and "already_sent" not in notice)
     keys = [*launches, *(notice_keys(roles) if texts else ())]
     for key in dict.fromkeys("researcher" if key == "scout" else key for key in keys):
         refusal = (roles[key].get("table") or {}).get("refusal")
@@ -1241,9 +1244,6 @@ def discover_all_terminals(deadline):
         seen.add(address)
         if isinstance(entry.get("state"), str) and entry["state"] != "live":
             continue
-        entry_labels = entry.get("labels")
-        if isinstance(entry_labels, dict) and not entry_labels.get("herdr.space"):
-            continue
         timeout = remaining_seconds(deadline, cap=20)
         code, rec, raw = hc("get", address, "--json", timeout=timeout)
         if code == 124 and time.monotonic() >= deadline:
@@ -1626,8 +1626,9 @@ def _agy_presence_id(pid, agy_home, *, deadline=None):
     return conv_id
 
 
-def agy_transcript(terminal, *, deadline=None):
-    """Resolve the transcript path of a live `agy` terminal via its single open presence lock, or None."""
+def agy_transcript(terminal, *, deadline=None, verified=False):
+    """Resolve the transcript path of a live `agy` terminal via its single open presence lock, or None.
+    `verified`: `terminal["pid"]` is the agy process itself, proven by with_agent_pid. It can have another name."""
     if deadline is not None:
         remaining_seconds(deadline)
     if not AGY_HOME or not PROC_ROOT or not os.path.isdir(PROC_ROOT):
@@ -1636,14 +1637,17 @@ def agy_transcript(terminal, *, deadline=None):
     tpid = _pos_int(terminal.get("pid"))
     if tpid is None:
         return None
-    pid, ident = _agy_process_pid(terminal, deadline=deadline)
-    if pid is None:
+    if verified:
+        pid, ident = tpid, _proc_owned_by(tpid, tpid, deadline=deadline)
+    else:
+        pid, ident = _agy_process_pid(terminal, deadline=deadline)
+    if pid is None or ident is None:
         return None
     conv_id = _agy_presence_id(pid, agy_home, deadline=deadline)
     if not conv_id:
         return None
     after = _proc_owned_by(pid, tpid, deadline=deadline)
-    if after != ident or _proc_is_agy(pid) is not True:
+    if after != ident or not (verified or _proc_is_agy(pid) is True):
         return None
     brain_dir = os.path.join(agy_home, "brain")
     transcript = os.path.join(brain_dir, conv_id, _common.AGY_TRANSCRIPT)
@@ -2473,11 +2477,17 @@ def read_notice_record():
             if isinstance(v, dict) and isinstance(v.get("time"), (int, float)) and v["time"] >= cutoff}
 
 
-def notice_already_sent(address, value, cpid, tpid):
-    """True when the record holds this value for this address and both PIDs."""
-    entry = read_notice_record().get(address)
-    return (isinstance(entry, dict) and spawn.record_value(entry) == value and cpid is not None and tpid is not None
-            and entry.get("pid") == cpid and entry.get("tpid") == tpid)
+def notice_already_sent(address, value, cpid, tpid, data=None):
+    """The newest entry of this address when it holds this value and both PIDs, whatever the outcome of that send, else
+    None. `data` is a record that the caller has read; without it, this reads the record."""
+    entry = (read_notice_record() if data is None else data).get(address)
+    return entry if (isinstance(entry, dict) and spawn.record_value(entry) == value and cpid is not None
+                     and tpid is not None and entry.get("pid") == cpid and entry.get("tpid") == tpid) else None
+
+
+def notice_key(entry):
+    """The identity of an entry of the notice record; () for no entry."""
+    return (entry.get("id"), entry.get("time")) if isinstance(entry, dict) else ()
 
 
 @contextlib.contextmanager
@@ -2490,8 +2500,12 @@ def _locked_notice_record():
         _write_private(_notice_record_path(), data)
 
 
-def write_notice_record(address, value, cpid, tpid):
-    """Add the entry of a notice that this run sends; return the id of the send, for remove_notice_record.
+def write_notice_record(address, value, cpid, tpid, seen=None):
+    """Add the entry of a notice that this run sends; return the id of the send, for settle_notice_record.
+
+    `seen` is the notice_key of the newest entry at the plan. When the newest entry is another one by now and holds the
+    same value and PIDs, another Start has the send: this adds nothing and returns that entry (a dict). The check and
+    the new entry are under one lock, so of two Starts at once only one sends.
 
     The key `older` holds the earlier entries of the same process and terminal, the newest first: a send among them
     can still fail, and for a harness with no transcript (agy) they are the only source of the last coordinator choice
@@ -2503,17 +2517,21 @@ def write_notice_record(address, value, cpid, tpid):
     own, tasks = value.split(",", 1) if value.startswith("coordinator:") else (None, value)
     entry = {"id": os.urandom(8).hex(), "value": tasks, **({"coordinator": own} if own else {}),
              "pid": cpid, "tpid": tpid, "time": time.time()}
+    other = None
     with contextlib.suppress(OSError), _locked_notice_record() as data:
-        same = [e for e in spawn.record_entries(data.get(address)) if (e.get("pid"), e.get("tpid")) == (cpid, tpid)]
-        groups = [[e for e in same if ("coordinator" in e) == named][:NOTICE_OLDER] for named in (True, False)]
-        data[address] = dict(entry, older=[e for e in same if e in groups[0] or e in groups[1]])
-    return entry["id"]
+        if seen is not None and notice_key(data.get(address)) != seen:
+            other = notice_already_sent(address, value, cpid, tpid, data)
+        if other is None:
+            same = [e for e in spawn.record_entries(data.get(address)) if (e.get("pid"), e.get("tpid")) == (cpid, tpid)]
+            groups = [[e for e in same if ("coordinator" in e) == named][:NOTICE_OLDER] for named in (True, False)]
+            data[address] = dict(entry, older=[e for e in same if e in groups[0] or e in groups[1]])
+    return other or entry["id"]
 
 
 def remove_notice_record(address, send_id):
     """Remove the entry of the send `send_id`, wherever it stands; the newest entry that is left takes the first place.
 
-    For a notice that was known not to be sent (a refused recheck, a refusal of `hc send`, a background terminal
+    For a notice that was known not to be sent (a refused recheck, an open panel, a refusal of `hc send`, a background terminal
     that did not start), so that the next Start with the same choices plans the notice again. With no lock or on
     another OSError the entry stays, as after an unknown outcome."""
     with contextlib.suppress(OSError), _locked_notice_record() as data:
@@ -2522,15 +2540,47 @@ def remove_notice_record(address, send_id):
             data[address] = dict(left[0], older=left[1:])
 
 
-def notice_still_newest(plan, value):
-    """True when the recorded notice `value` of the coordinator is still the role models source in force for
-    spawn.py: no newer role models line in the transcript of the coordinator gives another choice (choices_key). A
+def save_notice_outcome(address, send_id, outcome):
+    """Write the outcome of the send `send_id` (NOTICE_OUTCOMES) into its entry, wherever it stands, for the next Start
+    with the same choices (notice_outcome). With no lock or on another OSError the entry stays with no outcome."""
+    with contextlib.suppress(OSError), _locked_notice_record() as data:
+        entry = data.get(address)
+        older = entry.get("older") if isinstance(entry, dict) else None
+        for e in (entry, *(older if isinstance(older, list) else ())):
+            if isinstance(e, dict) and e.get("id") == send_id:
+                e["outcome"] = outcome
+
+
+def settle_notice_record(address, send_id, outcome):
+    """Bring the outcome of the send `send_id` into the record: "ok" and "unknown" (the line can have arrived) stay in
+    its entry; with "not_delivered" and "error" certainly nothing was typed, so the entry goes."""
+    if outcome in NOTICE_OUTCOMES:
+        save_notice_outcome(address, send_id, outcome)
+    else:
+        remove_notice_record(address, send_id)
+
+
+def notice_outcome(entry):
+    """The outcome of the send of a record entry, "ok" or "unknown". "unknown" for an entry with no other word: an entry
+    of an earlier version, a send that still runs, or one whose program ended before it could write."""
+    outcome = entry.get("outcome")
+    return outcome if outcome in NOTICE_OUTCOMES else "unknown"
+
+
+def emit_already_sent(address, outcome):
+    """The stdout line of a Start that sends nothing, because an equal send has the entry of the record."""
+    emit({"version": VERSION, "action": "role_models", "terminal": address, "ok": True, "skipped": "already_sent",
+          "outcome": outcome})
+
+
+def notice_still_newest(plan, value, entry):
+    """True when the notice `value` of the coordinator, recorded in `entry`, is still the role models source in force
+    for spawn.py: no newer role models line in the transcript of the coordinator gives another choice (choices_key). A
     pasted name that follows the active account is another choice than a fixed account with the same launch today,
     and the reverse.
 
     spawn.py reads no agy transcript, so for agy the record stays the newest source. A Claude Code or Pi coordinator
     whose transcript cannot be read gives False: a newer paste cannot be ruled out."""
-    entry = read_notice_record().get(plan["coordinator"]["address"]) or {}
     if (plan.get("coord_identity") or {}).get("harness") == "agy":
         return True
     path = plan.get("coord_transcript")
@@ -2558,14 +2608,15 @@ def choices_key(table, roles):
 
 
 def plan_notice(plan, roles):
-    """The role models notice of a plan: None, {"skip": reason}, {"refusal": reason} or {"value": ..., "text": ...}.
+    """The role models notice of a plan: None, {"skip": reason}, {"refusal": reason}, {"already_sent": outcome} or
+    {"value": ..., "text": ..., "seen": notice_key of the newest entry, for write_notice_record}.
 
     A notice needs a live coordinator, no handoff and one or more task roles. A choice that the value of the notice
     record cannot hold (_Unwritable) skips the notice, as before the model table. A value or a line that does not read
     back gives the refusal (start_refusal): the run sends no notice that drops a row or reads as another launch. An
-    equal entry in the record skips the notice only while that notice is still the role models source in force
-    (notice_still_newest): after a paste of another choice, also one with the same launch today and the other kind of
-    account (fixed, or a name that follows the active account), the same Start sends its notice again."""
+    equal entry in the record gives "already_sent" (notice_outcome) only while that notice is still the role models
+    source in force (notice_still_newest): after a paste of another choice, also one with the same launch today and the
+    other kind of account (fixed, or a name that follows the active account), the same Start sends its notice again."""
     coordinator = plan["coordinator"]
     if not coordinator or plan["do_handoff"]:
         return None
@@ -2578,10 +2629,12 @@ def plan_notice(plan, roles):
     if not value:
         return None
     ident = plan["coord_identity"]
-    if notice_already_sent(coordinator["address"], value, ident["cpid"], ident["tpid"]) and notice_still_newest(plan, value):
-        return None
+    data = read_notice_record()  # one read for the value, the PIDs, the time and the outcome
+    entry = notice_already_sent(coordinator["address"], value, ident["cpid"], ident["tpid"], data)
+    if entry and notice_still_newest(plan, value, entry):
+        return {"already_sent": notice_outcome(entry)}
     try:
-        return {"value": value, "text": role_models_notice(roles)}
+        return {"value": value, "text": role_models_notice(roles), "seen": notice_key(data.get(coordinator["address"]))}
     except _ValidationError as exc:
         return {"refusal": str(exc)}
 
@@ -2829,12 +2882,6 @@ def _squash(text):
     return "".join(ch for ch in text if not ch.isspace() and not "\u2500" <= ch <= "\u257f")
 
 
-def _is_rule(line):
-    """True for a rule of an input box: a line that starts and ends with `─` (a Pi rule can hold `↑ 3 more`)."""
-    s = line.strip()
-    return s[:1] == "─" and s[-1:] == "─" and s.count("─") >= STAGE_RULE_MIN
-
-
 def input_area(screen):
     """(input, hidden) of `screen` (the text of `terminal.read`): the chat input squashed (_squash), or None when the
     screen shows no input box; `hidden` is True when a rule of the box has a scroll marker (STAGE_SCROLL_MARK).
@@ -2845,7 +2892,7 @@ def input_area(screen):
     matches as one text.
     """
     lines = screen.rstrip("\n").split("\n")
-    rules = [i for i, line in enumerate(lines) if _is_rule(line)]
+    rules = [i for i, line in enumerate(lines) if is_input_rule(line)]
     if len(rules) < 2:
         return None, False
     top, bottom = rules[-2], rules[-1]
@@ -2853,12 +2900,13 @@ def input_area(screen):
     return _squash("\n".join(lines[top + 1:bottom])), hidden
 
 
-def _stage_input(proc, call_id, address, end):
+def _stage_input(proc, call_id, address, end, claude):
     """(input, problem) of `address` through `terminal.read` on the framed connection.
 
     `input` is the squashed text of the input box (input_area), or None when the read is not complete, the screen is
-    empty or it shows no input box. `problem` is None when the box shows all of the input, else the reason why the
-    input cannot be read in full (then the input may hold a handoff command out of view).
+    empty, it shows no input box, or a panel is open while Claude Code is in front (`claude`). `problem` is None when
+    the box shows all of the input, else the reason why the input cannot be read in full (then the input may hold a
+    handoff command out of view).
     """
     result = _stage_call(proc, call_id, "terminal.read", {"terminal": address, "lines": 0}, end)
     text = result.get("text")
@@ -2868,6 +2916,8 @@ def _stage_input(proc, call_id, address, end):
         return None, "the screen read is not complete"
     if not text.strip():
         return None, "the screen is empty"
+    if claude and panel_in(text):
+        return None, "a panel of Claude Code is open"
     area, hidden = input_area(text)
     if area is None:
         return None, "the screen shows no input box"
@@ -3026,7 +3076,8 @@ def stage_text(address, text, check, deadline):
         if verdict is not None:
             return verdict
         # Type only when the read proves that the input holds no handoff command.
-        before, problem = _stage_input(proc, 2, address, end)
+        claude = (fresh.get("status") or {}).get("app") == "claude-code"
+        before, problem = _stage_input(proc, 2, address, end, claude)
         if before is not None and any(_squash(p) in before for p in (CLAUDE_HANDOFF_PREFIX, PLAIN_HANDOFF_PREFIX)):
             return "skip", ("a handoff command is already in the input; send it or clear it, then press Start "
                             "again")
@@ -3058,7 +3109,7 @@ def stage_text(address, text, check, deadline):
         # and its reply must end before echo_end.
         want, echo_end, call_id = _squash(text), min(end, time.monotonic() + STAGE_ECHO_SECONDS), 4
         while True:
-            after, problem = _stage_input(proc, call_id, address, echo_end)
+            after, problem = _stage_input(proc, call_id, address, echo_end, claude)
             if time.monotonic() > echo_end:
                 raise TimeoutError
             if after is not None and want in after:
@@ -3095,34 +3146,67 @@ def stage_text(address, text, check, deadline):
             proc.wait(timeout=5)
 
 
-def run_hc_send(address, text, *, if_idle=False, deadline=None, reply=None):
+PANEL_REFUSAL = ("a panel of Claude Code is open in terminal {}; nothing was typed; answer or close it, then press "
+                 "Start again")
+
+
+def run_hc_send(address, text, *, if_idle=False, deadline=None, reply=None, notice_to=None, began=None):
     """Best-effort send via hc send (never --force, no --wait, no retry). Return (outcome, message).
 
     A dict `reply` gets the keys of the JSON object that `hc send --json` printed; the outcome does not change.
+    A list `began` gets one item directly before `hc send` runs: after that, an exception leaves the delivery open.
 
     Waits for the smaller of SEND_LIMIT_SECONDS (90 s) and the remaining deadline.
-    outcome is "ok", "not_delivered" (exit 10 status_mismatch or exit 9 blocked), or "error".
-    When a send times out, reports that the delivery outcome is unknown and never retries.
+    outcome is "ok", "not_delivered" (the refusals status_mismatch and blocked), "error" for each other failure that
+    certainly typed nothing (another refusal, or `hc` did not start), or "unknown": the text can have arrived. A refusal
+    is the exact pair of kind and exit code in SEND_REFUSALS. "unknown" is for a timeout, a lost connection, an `hc`
+    that broke off, each other pair and a reply that does not read.
+    `notice_to` is the harness of a coordinator that gets the role models notice. An open panel of Claude Code
+    (panel_open) then gives "not_delivered": before the send nothing is typed, and after a send with `started` false
+    the panel took the text. With no such panel, `started` false gives "unknown": the turn can start late. No boolean
+    `started` always gives "unknown", also with a panel on the screen: `hc` prints null for a program that never
+    reported a status, and a coordinator at its prompt has reported one (coordinator_prompt_state), so it is no normal delivery.
     """
+    read_seconds = remaining_seconds(deadline, cap=10) if deadline is not None else 10
+    if notice_to == "claude" and panel_open(address, timeout=read_seconds):
+        return "not_delivered", PANEL_REFUSAL.format(address)
     timeout = remaining_seconds(deadline, cap=SEND_LIMIT_SECONDS) if deadline is not None else SEND_LIMIT_SECONDS
     args = ["send", "--json"]
     if if_idle:
         args += ["--if", "idle"]
-    code, data, raw = hc(*args, "--", address, text, timeout=timeout)
+    if began is not None:
+        began.append(True)
+    try:
+        code, data, raw = hc(*args, "--", address, text, timeout=timeout, not_started=None)
+    except Exception as exc:  # for example output of hc that is no UTF-8
+        return "unknown", f"hc send {address} broke off ({type(exc).__name__}); delivery outcome is unknown"
     if reply is not None and isinstance(data, dict):
         reply.update(data)
     kind = core_error_kind(data)
     if code == 124 or kind == "timeout":
         if deadline is not None and time.monotonic() >= deadline:
-            return "error", f"hc send {address} timed out at run time limit; delivery outcome is unknown"
-        return "error", f"hc send {address} timed out; delivery outcome is unknown"
-    if code == HC_STATUS_MISMATCH_EXIT or kind == "status_mismatch":
+            return "unknown", f"hc send {address} timed out at run time limit; delivery outcome is unknown"
+        return "unknown", f"hc send {address} timed out; delivery outcome is unknown"
+    refusal = kind if isinstance(kind, str) and SEND_REFUSALS.get(kind) == code else None
+    if refusal == "status_mismatch":
         return "not_delivered", f"terminal {address} status changed before send"
-    if code == HC_BLOCKED_EXIT or (kind and "block" in kind):
+    if refusal == "blocked":
         return "not_delivered", f"terminal {address} is blocked"
     if code != 0 or not isinstance(data, dict) or kind:
-        detail = raw or kind or f"exit {code}"
-        return "error", f"hc send {address} failed: {detail[:200]}"
+        detail = raw or f"exit {code}"
+        if code is None or refusal:
+            return "error", f"hc send {address} failed: {detail[:200]}"
+        return "unknown", f"hc send {address} gave no clear reply; delivery outcome is unknown: {detail[:200]}"
+    started = data.get("started")
+    if notice_to and started is not True:
+        panel = notice_to == "claude" and panel_open(address)
+        if panel and started is False:
+            return "not_delivered", (f"a panel of Claude Code opened in terminal {address} during the send and can have "
+                                     "taken the line; look at the terminal")
+        seen = ("no turn was seen" if started is False else "hc send did not say whether a turn started"
+                + (" and a panel of Claude Code is open" if panel else ""))
+        return "unknown", (f"the line was typed, but {seen} in terminal {address}; it can start late, so the "
+                           "next Start does not send the line again; look at the terminal")
     return "ok", ""
 
 
@@ -3150,15 +3234,19 @@ def start_notice_send(address, text, *, if_idle, check, notice):
     `check` (required) carries `{"space": space, "identity": coord_identity}` so the detached child rechecks
     target eligibility, live metadata, and prompt state right before `hc send`; a job without a valid check
     sends nothing. `notice` is the id of the send (write_notice_record): the entry of the notice
-    record that the child removes after a known `not_delivered` outcome. The cleanup also deletes the old
+    record that the child settles (settle_notice_record). The cleanup also deletes the old
     `handoff-send-*.json` files of earlier versions, which sent the handoff command in the background.
 
     `hc exec` ends each process that this script starts when the script ends, so the send runs in a terminal of
     herdr-core: `hc run --json --bg --no-parent --rm --no-notify -- <python> role_set.py SEND_HANDOFF_FLAG <job>`,
     with no herdr.space or herdr.tab label, so no space of the app shows it. The job file (mode 600) is deleted by
-    the child. Result files older than RESULT_KEEP_SECONDS are deleted first. When the terminal does not start
+    the child: the one that deletes it, child or parent, owns the send. Result files older than RESULT_KEEP_SECONDS
+    are deleted first. When the terminal does not start
     (an OSError on the job file, non-zero exit, no JSON with an address, a missing CLI, a timeout), the job file
-    is deleted and None returned.
+    is deleted and None returned. When it cannot be deleted, a child has it already (`hc run` started the terminal and
+    its reply got lost): then the result file is returned, because a send here would be a second one. The same when
+    the job file goes but the result file is there: a child that could not delete the job has written `not_delivered`
+    (send_handoff_child), and this removes the entry of the record.
     """
     folder = _result_folder()
     run_id = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime()) + f"-{os.getpid()}"
@@ -3182,8 +3270,13 @@ def start_notice_send(address, text, *, if_idle, check, notice):
                           sys.executable, os.path.abspath(__file__), SEND_HANDOFF_FLAG, job, timeout=15)
     if code == 0 and isinstance(data, dict) and isinstance(data.get("address"), str) and data["address"]:
         return result
-    with contextlib.suppress(OSError):
+    try:
         os.unlink(job)
+    except OSError:
+        return result
+    if os.path.lexists(result):
+        remove_notice_record(address, notice)
+        return result
     return None
 
 
@@ -3204,9 +3297,16 @@ def _valid_send_check(check):
 def send_handoff_child(job):
     """Hidden mode of the background terminal: recheck the target, run `hc send` (the notice), then write the result.
 
-    A job without a valid `check` sends nothing (`not_delivered`). After a known `not_delivered` outcome (a refused
-    recheck, or `hc send` reports `not_delivered`), the notice entry of the job leaves the notice record before the
-    result file is written; each other outcome (`ok`, `error`, an unknown result) keeps it.
+    A job without a valid `check` sends nothing (`not_delivered`). The notice entry of the job is settled
+    (settle_notice_record) before the result file is written.
+
+    The child sends only after it deleted the job file itself. A job file that is gone was taken back by the parent
+    (start_notice_send): then the child sends and writes nothing. After another error of the delete, the child sends
+    nothing, writes the result file (`not_delivered`), and only then looks for the job file again. The parent deletes
+    the job file and only then looks for the result file, so one of the two always sees the other: with the job file
+    still there, the parent sends nothing any more, and the entry goes; with the job file gone, the parent can have the
+    send, and the entry is left to it.
+
     main() has removed HC_TERMINAL_ID before this runs, so `hc send` does not wrap the text as a message between
     agents although the child runs inside a terminal of herdr-core.
     """
@@ -3214,13 +3314,30 @@ def send_handoff_child(job):
         sys.exit(EXIT["failed"])
     with open(job, encoding="utf-8") as f:
         spec = json.load(f)
-    with contextlib.suppress(OSError):
-        os.unlink(job)
     start = time.monotonic()
     reply = {}
+    notice = spec.get("notice")
+
+    def write_result(outcome, detail):
+        data = {"version": VERSION, "terminal": spec["terminal"], "ok": outcome == "ok", "outcome": outcome}
+        if outcome != "ok":
+            data["error"] = detail
+        data.update(send_ms=round((time.monotonic() - start) * 1000), send_result=reply,
+                    finished=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()))
+        _write_private(spec["result"], data)
+
+    try:
+        os.unlink(job)
+    except FileNotFoundError:
+        sys.exit(EXIT["failed"])
+    except OSError as exc:
+        write_result("not_delivered", f"could not delete the job file ({type(exc).__name__}); nothing was typed")
+        if isinstance(notice, str) and os.path.lexists(job):
+            remove_notice_record(spec["terminal"], notice)
+        sys.exit(EXIT["failed"])
     outcome, detail = "ok", ""
     if_idle = bool(spec.get("if_idle"))
-    sending = False
+    began = []
     try:
         check = spec.get("check")
         if not _valid_send_check(check):
@@ -3234,22 +3351,18 @@ def send_handoff_child(job):
             else:
                 if_idle = kind == "idle"
         if outcome == "ok":
-            sending = True
-            outcome, detail = run_hc_send(spec["terminal"], spec["text"], if_idle=if_idle, reply=reply)
+            outcome, detail = run_hc_send(spec["terminal"], spec["text"], if_idle=if_idle, reply=reply,
+                                          notice_to=check["identity"]["harness"], began=began)
     except _DeadlineExceeded:
-        outcome, detail = (("error", "send timed out; delivery outcome is unknown") if sending
+        outcome, detail = (("unknown", "send timed out; delivery outcome is unknown") if began
                            else ("not_delivered", "pre-send recheck timed out before send"))
     except Exception as exc:
         outcome, detail = "error", f"internal error: {type(exc).__name__}"
-    notice = spec.get("notice")
-    if outcome == "not_delivered" and isinstance(notice, str):
-        remove_notice_record(spec["terminal"], notice)
-    data = {"version": VERSION, "terminal": spec["terminal"], "ok": outcome == "ok", "outcome": outcome}
-    if outcome != "ok":
-        data["error"] = detail
-    data.update(send_ms=round((time.monotonic() - start) * 1000), send_result=reply,
-                finished=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()))
-    _write_private(spec["result"], data)
+        if began:
+            outcome, detail = "unknown", f"{detail}; delivery outcome is unknown"
+    if isinstance(notice, str):
+        settle_notice_record(spec["terminal"], notice, outcome)
+    write_result(outcome, detail)
     sys.exit(EXIT["ok"] if outcome == "ok" else EXIT["failed"])
 
 
@@ -3259,7 +3372,8 @@ def send_agy_role_prompts(deadline):
     Waits at most AGY_READY_SECONDS in total for the ready status of the panes; each read is bounded by that shared
     cutoff, and a pane that is not ready at the cutoff gets "not sent" (the run goes on). A send that starts keeps the
     run deadline, so its outcome is known. Sends with `--if idle` for an idle pane. Emits one launch line for each
-    pane: first_message "sent" (delivered, the turn is not confirmed) or "not sent" with first_message_error.
+    pane: first_message "sent" (delivered, the turn is not confirmed), or "not sent" or "unknown" (the message can have
+    arrived) with first_message_error.
     """
     start = time.monotonic()
     ready_end = min(start + AGY_READY_SECONDS, deadline)
@@ -3279,9 +3393,10 @@ def send_agy_role_prompts(deadline):
                 first_message = spawn.agy_first_message(entry["name"], entry["role"], entry["session"])
                 outcome, detail = run_hc_send(entry["terminal"], first_message,
                                               if_idle=(reason == "idle"), deadline=deadline)
-                entry["result"] = (True, None) if outcome == "ok" else (False, detail)
+                entry["result"] = (("sent", None) if outcome == "ok" else
+                                   ("unknown" if outcome == "unknown" else "not sent", detail))
             else:
-                entry["result"] = (False, reason)
+                entry["result"] = ("not sent", reason)
             flush_agy_entry(entry)
         if not _agy_pending:
             break
@@ -3289,7 +3404,7 @@ def send_agy_role_prompts(deadline):
             waited = round(time.monotonic() - start)
             for entry in list(_agy_pending):
                 last = seen.get(entry["terminal"]) or "the terminal was not read"
-                entry["result"] = (False, f"agy gave no ready status in {waited} seconds; {last}")
+                entry["result"] = ("not sent", f"agy gave no ready status in {waited} seconds; {last}")
                 flush_agy_entry(entry)
             break
         time.sleep(AGY_POLL_SECONDS)
@@ -3301,7 +3416,8 @@ def send_role_models_notice(coord_addr, notice, space, coord_identity, deadline,
     Uses `_recheck_coordinator_before_send` (space-wide sole-fallback check for fallback targets, owner check for explicit ones,
     pane record read before the final `hc get`, then in-memory `validate_coordinator_reread` and
     `coordinator_prompt_state`; no transcript or token check). Rechecks again inside the detached
-    child and before the synchronous fallback send. Only an `hc ls` or `hc get` error fails the run."""
+    child and before the synchronous fallback send. An `hc ls` or `hc get` error fails the run, and so does an open panel
+    of Claude Code: then no record is written and nothing is sent."""
     remaining_seconds(deadline)
     ok, kind, reason = _recheck_coordinator_before_send(coord_addr, space, coord_identity, deadline)
     if not ok:
@@ -3309,38 +3425,46 @@ def send_role_models_notice(coord_addr, notice, space, coord_identity, deadline,
             fail_run(reason, done)
         log_skip(coord_addr, f"role models notice not sent: {reason}")
         return
+    # The app shows the failure of this run, not the result of the background send, so an open panel ends the run here.
+    if coord_identity["harness"] == "claude" and panel_open(coord_addr, timeout=remaining_seconds(deadline, cap=10)):
+        send_agy_role_prompts(deadline)  # The failure ends the run: the new agy panes get their first message before it.
+        fail_run(f"role models notice not sent: {PANEL_REFUSAL.format(coord_addr)}", done)
     pids = (coord_identity["cpid"], coord_identity["tpid"])
     check = {"space": space, "identity": coord_identity}
     # The entry goes in before the background terminal starts, so a child that refuses at once can remove it.
-    send_id = write_notice_record(coord_addr, notice["value"], *pids)
+    send_id = write_notice_record(coord_addr, notice["value"], *pids, seen=notice["seen"])
+    if isinstance(send_id, dict):  # another Start planned the same notice and has the send
+        emit_already_sent(coord_addr, notice_outcome(send_id))
+        return
     result = start_notice_send(coord_addr, notice["text"], if_idle=(kind == "idle"), check=check, notice=send_id)
     if result is not None:
         emit({"version": VERSION, "action": "role_models", "terminal": coord_addr, "ok": True,
               "pending": True, "result": result})
         return
-    # The entry keeps its place in the order of the Starts during the send here; it goes when the send does not end well.
-    sent = False
+    # The entry keeps its place in the order of the Starts during the send here. An exception or Ctrl-C after the send
+    # began leaves the outcome open; before that, nothing was typed.
+    outcome, began = None, []
     try:
-        sent = _send_notice_here(coord_addr, notice["text"], space, coord_identity, deadline, done)
+        outcome = _send_notice_here(coord_addr, notice["text"], space, coord_identity, deadline, done, began)
     finally:
-        if not sent:
-            remove_notice_record(coord_addr, send_id)
-    if sent:
+        settle_notice_record(coord_addr, send_id, outcome or ("unknown" if began else "error"))
+    if outcome == "ok":
         emit({"version": VERSION, "action": "role_models", "terminal": coord_addr, "ok": True})
 
 
-def _send_notice_here(coord_addr, text, space, coord_identity, deadline, done):
-    """The synchronous send of the notice after its own recheck: True when it is delivered."""
+def _send_notice_here(coord_addr, text, space, coord_identity, deadline, done, began):
+    """The synchronous send of the notice after its own recheck: the outcome of run_hc_send, with its list `began`."""
     ok, kind, reason = _recheck_coordinator_before_send(coord_addr, space, coord_identity, deadline)
     if not ok:
         if kind == "error":
             fail_run(reason, done)
         log_skip(coord_addr, f"role models notice not sent: {reason}")
-        return False
-    outcome, detail = run_hc_send(coord_addr, text, if_idle=(kind == "idle"), deadline=deadline)
+        return "not_delivered"
+    outcome, detail = run_hc_send(coord_addr, text, if_idle=(kind == "idle"), deadline=deadline,
+                                  notice_to=coord_identity["harness"], began=began)
     if outcome != "ok":
-        log_skip(coord_addr, f"role models notice not sent: {detail}")
-    return outcome == "ok"
+        log_skip(coord_addr, f"role models notice {'unknown' if outcome == 'unknown' else 'not sent'}: {detail}")
+    return outcome
 
 
 def main(argv=None):
@@ -3580,6 +3704,8 @@ def _run(argv=None):
 
         if notice and "skip" in notice:
             log_skip(coordinator["address"], notice["skip"])
+        elif notice and "already_sent" in notice:
+            emit_already_sent(coordinator["address"], notice["already_sent"])
         elif notice and "text" in notice:
             with timed("notice"):
                 send_role_models_notice(coordinator["address"], notice, space, coord_identity, deadline, done)

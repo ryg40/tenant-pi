@@ -646,6 +646,7 @@
         "HC_TERMINAL_ID",
         "HERDR_PANE_ID",
         "HERDR_SKILL_STATE_DIR",
+        "XDG_CONFIG_HOME",
         "XDG_STATE_HOME"
       ],
       "gaps": [
@@ -655,7 +656,7 @@
         },
         {
           "code": "sibling_extension_imports",
-          "fact": "It imports finalAssistantText and readableLines of next-prompt/report.ts and the watch row rules of shared/watch-row.ts. It needs no other extension at run time."
+          "fact": "It imports finalAssistantText and readableLines of next-prompt/report.ts and the row rules of shared/watch-row.ts, shared/goal-row.ts and shared/handoff-row.ts. It needs no other extension at run time."
         },
         {
           "code": "live_session_unverified",
@@ -780,11 +781,14 @@
           "skills/coordinator-skills/tenant-design",
           "skills/coordinator-skills/ponytail-audit",
           "skills/coordinator-skills/council",
+          "skills/coordinator-skills/arena",
           "skills/coordinator-skills/bash-to-skills",
+          "skills/coordinator-skills/workflow-from-chats",
           "skills/coordinator-skills/loop-on-ci",
           "skills/coordinator-skills/fix-ci",
           "skills/coordinator-skills/fix-merge-conflicts",
           "skills/coordinator-skills/deslop",
+          "skills/coordinator-skills/sharpen",
           "skills/coordinator-skills/writing-for-agents"
         ],
         "prompts": [],
@@ -800,7 +804,7 @@
         },
         {
           "code": "host_tool_required",
-          "fact": "On Pi the grilling and context-swarm skills ask through the ask_user_question tool of the questions component, and in plain text without it. A search, a research task, a prototype task, catch-up, council, context-swarm and context-swarm-review need the herdr skill and the herdr CLI. The wayfinder, research and prototype skills name host tools that the kit does not install or check (OpenViking, OpenKnowledge with the okknow skill, the LLM-WIKI tools, the walkr skill, pidesktop, an artifact server). The tenant-design skill reads a folder of design preferences in OpenViking and names the walkr-compare skill; the kit does not install or check them, and without OpenViking the skill uses its own tables. The dummies skill keeps its log page through the okknow command of OpenKnowledge and reads the role of a pane from the herdr CLI; the kit does not install or check them, and without the okknow command the skill writes no log. The to-spec, to-tickets and context-swarm-review skills need a Gitea issue tracker as the origin remote and a token in GITEA_TOKEN; the kit does not install or check them. The catch-up skill reads a local transcript with Python 3 and uses okknow when present. It needs the project tracker and its token for ticket changes. It uses optional Walkr Feedback or the harness question tool, then plain text. The context-swarm-review skill shows its review through the walkr-feedback command of the optional walkr module, and in the chat without it."
+          "fact": "On Pi the grilling and context-swarm skills ask through the ask_user_question tool of the questions component, and in plain text without it. A search, a research task, a prototype task, catch-up, council, arena, context-swarm and context-swarm-review need the herdr skill and the herdr CLI. The wayfinder, research and prototype skills name host tools that the kit does not install or check (OpenViking, OpenKnowledge with the okknow skill, the LLM-WIKI tools, the walkr skill, pidesktop, an artifact server). The tenant-design skill reads a folder of design preferences in OpenViking and names the walkr-compare skill; the kit does not install or check them, and without OpenViking the skill uses its own tables. The dummies skill keeps its log in the local file .local/DUMMIES.md of the main checkout with the git command and reads the role of a pane from the herdr CLI; the kit does not install or check them. The to-spec, to-tickets and context-swarm-review skills need a Gitea issue tracker as the origin remote and a token in GITEA_TOKEN; the kit does not install or check them. The catch-up skill reads a local transcript with Python 3 and uses okknow when present. It needs the project tracker and its token for ticket changes. It uses optional Walkr Feedback or the harness question tool, then plain text. The context-swarm-review skill shows its review through the walkr-feedback command of the optional walkr module, and in the chat without it."
         },
         {
           "code": "kit_test_missing",
@@ -1073,7 +1077,7 @@
         },
         {
           "code": "decider_not_in_kit",
-          "fact": "The ranking asks a decision model on a loopback address (default 127.0.0.1:9301) with the key DECISION_API_KEY. It is optional, and the kit ships no decision model. Without one, the result holds the first three hits of the merged list and fallback true."
+          "fact": "The ranking asks a decision model on a loopback address (default 127.0.0.1:9301) with a key from the optional private key file (~/.config/owner-popup/decider.key, or under an absolute XDG_CONFIG_HOME) or DECISION_API_KEY. It is optional, and the kit ships no decision model. Without one, the result holds the first three hits of the merged list and fallback true."
         },
         {
           "code": "live_session_unverified",
@@ -1471,16 +1475,37 @@
       "env": [
         "COMMANDR_CODE_LINE",
         "COMMANDR_DRY_SPACES",
+        "COMMANDR_HEADSTART_MODEL",
+        "COMMANDR_HEADSTART_URL",
+        "COMMANDR_JUDGE_MODEL",
+        "COMMANDR_JUDGE_THRESHOLD",
         "COMMANDR_MACHINE",
         "COMMANDR_MACHINES",
         "COMMANDR_NODE",
+        "COMMANDR_RECORD_CLAUDE_ROOTS",
+        "COMMANDR_RECORD_PI_ROOTS",
+        "COMMANDR_RECORD_ROOT",
         "COMMANDR_REQUESTS_ROOT",
-        "COMMANDR_STATE_ROOT"
+        "COMMANDR_STATE_ROOT",
+        "GLIDE_API_KEY",
+        "GLIDE_BASE_URL"
       ],
       "gaps": [
         {
           "code": "live_input_unverified",
-          "fact": "Tests use invented Herdr app records and stand-ins for pane lookups and remote reads. No test uses a live space or a model."
+          "fact": "Tests use invented Herdr app records and session files, and stand-ins for pane lookups, remote reads, the judge and the head start model. No test uses a live space or a real model."
+        },
+        {
+          "code": "copy_needs_rsync",
+          "fact": "commandr copy needs rsync 3 on both machines. The rsync that macOS brings is another program and is not supported. No macOS run."
+        },
+        {
+          "code": "size_linux_only",
+          "fact": "commandr watch and commandr fleet give a session size only for Claude Code on Linux. On another system, and for another agent, the size is shown as unknown."
+        },
+        {
+          "code": "export_service_unverified",
+          "fact": "The user service and the timer of commandr export are files that nothing turns on. They passed systemd-analyze verify, and the export ran under a socket filter for AF_UNIX, but not under systemd."
         },
         {
           "code": "platform_unverified",

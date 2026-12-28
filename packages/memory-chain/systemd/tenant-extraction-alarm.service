@@ -1,0 +1,13 @@
+# One check of failed and waiting OpenViking extractions. Install and use: packages/memory-chain/README.md, "The extraction alarm".
+[Unit]
+Description=Count the failed OpenViking extractions of the last 24 hours and the waiting extractions
+
+[Service]
+Type=oneshot
+# Two lines: KIT=<the kit clone> and STORE=<the folder of the OpenViking accounts>.
+EnvironmentFile=%h/.config/tenant-pi/memory-chain/extraction-alarm.env
+ExecStart=/usr/bin/env node ${KIT}/packages/memory-chain/scripts/extraction-alarm.mjs --store ${STORE}
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+UMask=0077
+Nice=10
+TimeoutStartSec=300

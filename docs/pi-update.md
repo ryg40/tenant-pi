@@ -86,5 +86,6 @@ Warning: this is process configuration, not an operating-system sandbox. Run onl
 
 - Not verified: that package code cannot write outside these directories. The runner controls paths and credentials, but it does not enforce a filesystem or network sandbox.
 - Not verified: macOS, Windows, interactive sessions, installed-extension copies, live OpenViking or MCP connections, and native-provider authentication.
+- Qualification does not test the table of `pi --list-models`. The herdr skill reads its columns by position: `spawn.py` reads provider, model and context window, and `role_set.py` reads provider and model. Before you commit a new pin, run the command with the old and the new Pi on the same profile and compare the columns. After a changed layout, Pi panes may not start.
 - Qualification does not prove gate 6 of [the release checklist](guides/release-checklist.md#gates), the clean Linux core trial.
 - A passing candidate does not approve a pin change or a release.

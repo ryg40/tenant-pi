@@ -4,7 +4,7 @@
 The state is one small file for each user, outside each repository:
 `dummies-skill/state.json` in `XDG_CONFIG_HOME`, or in `~/.config`. It holds one
 value for each harness, `claude`, `pi` and `agy`, and two shared values: `log` for
-the entry of `page.py add` on the page DUMMIES, and `format` for the form of the
+the entry of `page.py add` in the log DUMMIES.md, and `format` for the form of the
 report. No file means off, with the log on and the format compact. An absent key of
 a harness means off. A relative
 `XDG_CONFIG_HOME` is not used. A state file that is a link is not used.
@@ -25,13 +25,13 @@ Usage: state.py [status|on|off] [--harness pi|claude|agy] [--autostart]
              After `on --autostart` and then `off`, the instruction file has the
              same bytes as before. `off` removes a file only when `on` created it
     log on|off
-             set the page log for each harness. With the log off, `page.py add`
-             writes no entry. The report and the outcome report stay. Default: on.
-             Status shows the target of the log: `log: on (okknow)`, or with no
-             okknow command on the path `log: on (local file <path>)`, the local
-             log of the project in the config directory of the user
+             set the log for each harness. With the log off, `page.py add` writes
+             no entry. The report and the outcome report stay. Default: on.
+             Status shows the file of the log: `log: on (<path>)`. It is
+             .local/DUMMIES.md of the main checkout, or outside a Git repository
+             a file in the config directory of the user
     format compact|detailed
-             set the form of the report for claude and pi: compact (REPORT.md,
+             set the form of the report for claude and pi: compact (COMPACT.md,
              the default) or detailed (DETAILED.md). It changes no instruction
              file. Status shows it as `format: compact` or `format: detailed`
 
@@ -53,9 +53,9 @@ import sys
 # A run of the script leaves no cache directory in the skill directory.
 sys.dont_write_bytecode = True
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from dummies_lib import (EDITION_HARNESSES, FORMATS, HARNESSES, Stop, detect_harness, edition_harness,  # noqa: E402
-                         harness_options, herdr_agent, home, local_log_path, project_slug, short, state_path,
-                         write_text)
+from dummies_lib import (EDITION_HARNESSES, FORMATS, HARNESSES, LOG_IN_REPOSITORY, Stop, detect_harness,  # noqa: E402
+                         edition_harness, harness_options, herdr_agent, home, local_log_path, main_checkout, short,
+                         state_path, write_text)
 
 ROLES = ("coordinator", "researcher", "scout", "worker", "reviewer")
 BEGIN = "<!-- dummies-autostart:begin -->"
@@ -354,9 +354,11 @@ def status_line(data, harness, path, agent, env=None):
     present = "" if os.path.isfile(path) else " (absent)"
     log = data.get("log", "on")
     if log == "on":
-        project = project_slug()
-        log = ("on (okknow)" if shutil.which("okknow") else
-               f"on (local file {short(local_log_path(project or '<project>', env=env))})")
+        try:
+            checkout = main_checkout()
+            log = f"on ({short(os.path.join(checkout[0], LOG_IN_REPOSITORY) if checkout else local_log_path('<project>', env))})"
+        except Stop as stop:
+            log = f"on ({stop})"
     # A session of claude or pi shows the other one of the two, as before agy. An agy session shows both. A harness
     # that this kit edition lacks is not shown.
     shown = [one for one in HARNESSES if one != harness and (harness == "agy" or one != "agy")
@@ -377,7 +379,7 @@ def save(path, data):
 
 
 def set_shared(key, value, env=None, out=print):
-    """Save a shared value: the page log switch or the report format. It needs no harness: each harness uses it."""
+    """Save a shared value: the log switch or the report format. It needs no harness: each harness uses it."""
     path = state_path(env)
     data = load_state(path)
     was = data.get(key, SHARED[key][0])

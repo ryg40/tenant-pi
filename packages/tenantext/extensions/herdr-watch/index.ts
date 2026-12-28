@@ -12,6 +12,7 @@ import { watchFolder, watchRow } from "../../shared/watch-row.ts";
 import { EDITION_HARNESSES, hasHarness } from "../../src/edition.ts";
 import { findSkillScript, KIT_HERDR_SCRIPTS, missingScriptAdvice } from "../../src/herdr-skill.ts";
 import { SLOTS as CLAUDE_ACCOUNT_SLOTS } from "../../shared/claude-accounts.mjs";
+import { claimAtStart } from "./start.ts";
 import { recordWords } from "./words.ts";
 
 export { findSkillScript };
@@ -40,6 +41,8 @@ export const PANE_LIMIT = 64;
 export const NO_NEW_REPLY_STATUS = "no new reply, read the screen";
 /** The status of an exit 0 when Herdr gave no transcript path for the pane: the Herdr integration of the harness is missing. */
 export const NO_TRANSCRIPT_STATUS = "no transcript path, read the screen";
+/** The status of an exit 0 when each read of the transcript failed. */
+export const UNREADABLE_STATUS = "cannot read transcript, read the screen";
 /** spawn.py waits up to 60 seconds for the agent and runs `pi --list-models` once; this bound covers both. */
 export const SPAWN_TIMEOUT_SECONDS = 180;
 /**
@@ -59,7 +62,7 @@ const KIT_SKILL = resolve(dirname(fileURLToPath(import.meta.url)), "../../skills
 
 /** The contract of the herdr skill (contract.json): the exit codes of ask.py and spawn.py and the marker lines of ask.py. */
 interface ExitCodes { [name: string]: { code: number; meaning: string } }
-interface Contract { ask: { exit: ExitCodes; no_new_reply_line: string; no_transcript_line: string; blocked_line_prefix: string; not_sent_line_prefix: string }; spawn: { exit: ExitCodes; started_line_prefix: string }; watch: { exit: ExitCodes; review: { reviews: string; round: string } } }
+interface Contract { ask: { exit: ExitCodes; no_new_reply_line: string; no_transcript_line: string; unreadable_transcript_line: string; blocked_line_prefix: string; not_sent_line_prefix: string }; spawn: { exit: ExitCodes; started_line_prefix: string }; watch: { exit: ExitCodes; review: { reviews: string; round: string } } }
 const skillJson = (name: string): unknown => JSON.parse(readFileSync(join(KIT_SKILL, name), "utf8"));
 const CONTRACT = skillJson("contract.json") as Contract;
 const meanings = (codes: ExitCodes): Readonly<Record<number, string>> => Object.fromEntries(Object.values(codes).map(({ code, meaning }) => [code, meaning]));
@@ -76,6 +79,8 @@ export const SPAWN_STARTED_PREFIX = CONTRACT.spawn.started_line_prefix;
 export const NO_NEW_REPLY_LINE = CONTRACT.ask.no_new_reply_line;
 /** ask.py exits with 0 and prints this line in place of the NO NEW REPLY line when Herdr gave no transcript path. */
 export const NO_TRANSCRIPT_LINE = CONTRACT.ask.no_transcript_line;
+/** ask.py exits with 0 and prints this line when each read of the transcript failed. */
+export const UNREADABLE_LINE = CONTRACT.ask.unreadable_transcript_line;
 /** On exit 4, ask.py prints this line when the prompt was sent (or none was due) and the pane then stopped. */
 export const BLOCKED_LINE = CONTRACT.ask.blocked_line_prefix;
 /** On exit 3 or 4, and on exit 2 when the handoff guard refused the send, ask.py prints this line: nothing was sent. */
@@ -322,6 +327,7 @@ export function statusOf(code: number | null | undefined, signal?: string | null
 	if (code === null || code === undefined) return signal ? `killed by signal ${signal}` : "unknown";
 	if (code === 0 && noNewReply(output)) return NO_NEW_REPLY_STATUS;
 	if (code === 0 && hasMarker(output, NO_TRANSCRIPT_LINE)) return NO_TRANSCRIPT_STATUS;
+	if (code === 0 && hasMarker(output, UNREADABLE_LINE)) return UNREADABLE_STATUS;
 	return EXIT_MEANING[code] ?? "unknown exit code, read the output files";
 }
 
@@ -1343,7 +1349,10 @@ export default function herdrWatch(pi: ExtensionAPI, { kitScripts = KIT_HERDR_SC
 				const d = entry.details as WatchNotificationDetails | undefined;
 				if (d?.task && d.outcome) resolveWake(wakeId(d.task, d.outcome));
 			}
-			void recheck(ctx, true);
+			// The check reads the role of this pane, so it comes after a claim.
+			const claim = claimAtStart(ctx, kitScripts);
+			if (claim) void claim.then(() => recheck(ctx, true));
+			else void recheck(ctx, true);
 		}
 		if (!row && !(ctx.hasUI && process.env.HC_TERMINAL_ID)) return;
 		timer = setInterval(() => {
@@ -1439,9 +1448,9 @@ export default function herdrWatch(pi: ExtensionAPI, { kitScripts = KIT_HERDR_SC
 				: Type.String({ description: "As spawn.py --account: with a name of the model table (in model, or named by the role models in force or models.json), that account of its row, for one launch. It starts even when the meter shows that account bad, with a warning. spawn.py refuses it with an exact model ID." })),
 			model: Type.Optional(Type.String({ description: "A name of the model table of the owner (for example opus5.6xhigh or astra medium; SPAWN.md, \"Model table\"): the row gives the harness, the account, the model ID and, at the end of the name, the level. Else pi: provider/model or a name that pi --list-models finds one time. "
 				+ (hasHarness("claude") ? "claude: a model ID or a CLI alias. " : "") + (hasHarness("agy") ? "agy: a slug of agy models. " : "")
-				+ "Omit it only when the role models in force or models.json of the herdr skill name a model for the role and the harness: without a model, spawn.py starts no "
-				+ (hasHarness("claude") ? "pi or claude pane" : "pi pane") + " and the call returns its exit 2" + (hasHarness("agy") ? "; agy starts with its default model" : "") + ". With role models in force, give the same launch or omit it: spawn.py resolves a table name on both sides and compares the harness, the account, the model ID and the level. Another launch, a role choice that does not resolve, or a model, provider, thinking or effort flag in extra_args" + (hasHarness("claude") ? " (for claude also --settings)" : "") + ", is refused with exit 5 unless owner_word is given. An exact model ID skips name resolution. Pi limits still match the final provider/model. With limits for this role, put --model before -- and omit --model and --provider from extra_args." })),
-			thinking: Type.Optional(Type.String({ description: "off, minimal, low, medium, high, xhigh or max. Omit it for the level of the role models in force (same harness and account" + (hasHarness("agy") ? "; an agy slug that carries an effort keeps it" : "") + "), else of models.json or of the harness." })),
+				+ "Omit it only when no role models of the owner are in force and models.json of the herdr skill names a model for the role and the harness: without a model, spawn.py starts no "
+				+ (hasHarness("claude") ? "pi or claude pane" : "pi pane") + " and the call returns its exit 2" + (hasHarness("agy") ? "; agy starts with its default model" : "") + ". With role models in force, give the same launch, also the level: spawn.py cannot see each choice, and without a model it can start the local default. It resolves a table name on both sides and compares the harness, the account, the model ID and the level. Another launch, a role choice that does not resolve, or a model, provider, thinking or effort flag in extra_args" + (hasHarness("claude") ? " (for claude also --settings)" : "") + ", is refused with exit 5 unless owner_word is given. An exact model ID skips name resolution. Pi limits still match the final provider/model. With limits for this role, put --model before -- and omit --model and --provider from extra_args." })),
+			thinking: Type.Optional(Type.String({ description: "off, minimal, low, medium, high, xhigh or max. With role models of the owner in force, give their level" + (hasHarness("agy") ? " (an agy slug that carries an effort keeps it)" : "") + ". Else omit it for the level of models.json or of the harness." })),
 			cwd: Type.String({ description: "Absolute working directory of the new agent" }),
 			prompt: Type.Optional(Type.String({ description: "The task text. Give this or prompt_file." })),
 			prompt_file: Type.Optional(Type.String({ description: "Path of a file with the task. Give this or prompt." })),
@@ -1470,7 +1479,7 @@ export default function herdrWatch(pi: ExtensionAPI, { kitScripts = KIT_HERDR_SC
 		promptGuidelines: [
 			"Send a prompt to a pane that exists with herdr_watch_start, not with the blocking ask.py, unless the user says to wait for the reply or not to use the watch.",
 			"After herdr_spawn or herdr_watch_start, do not wait, sleep or poll for the reply. Continue with other work or end the turn; the reply arrives as a <herdr-task-notification> message.",
-			"Act on a <herdr-task-notification> by its status line: a reply, no new reply or no transcript path (read the screen), a pane blocked on a question, or a timeout while the pane still works.",
+			"Act on a <herdr-task-notification> by its status line: a reply, no new reply, no transcript path or an unreadable transcript (read the screen), a pane blocked on a question, or a timeout while the pane still works.",
 			"To wait again for a pane that still works, for example after a timeout, call herdr_watch_start with wait_only true and no prompt. Never send the prompt again.",
 		],
 		parameters: Type.Object({

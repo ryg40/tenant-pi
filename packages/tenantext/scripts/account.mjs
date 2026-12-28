@@ -14,28 +14,34 @@ import { loadLocalSettings, settingsPath } from "../extensions/ops-footer/settin
 import { hasHarness } from "../src/edition.ts";
 
 const [runtime, name, ...args] = process.argv.slice(2);
+const sync = ["login", "use"].includes(args[0]) && args.at(-1) === "--sync";
+if (sync) args.pop();
 const [verb = "status", family, slot, option] = args;
 const profile = process.env.PI_CODING_AGENT_DIR;
 const command = `${name} account`;
 // The Claude and Antigravity accounts are in a kit edition with the harness claude or agy only (src/edition.ts). The
 // core edition manages Codex accounts: it reads no Claude Code login and runs no agy.
 const withClaude = hasHarness("claude"), withAgy = hasHarness("agy");
+const syncHelp = `With --sync as the last argument, the command then runs on each connected machine of "hc machine ls".
+A login asks for one approval per machine, and no login travels between machines. A slot can hold another account there.`;
 const help = withClaude || withAgy ? `Usage: ${command} [status]
-       ${command} login <claude|codex> <1|2|3> [--no-browser]
-       ${command} login antigravity [--no-browser]
-       ${command} use <claude|codex> <1|2|3>
+       ${command} login <claude|codex> <1|2|3> [--no-browser] [--sync]
+       ${command} login antigravity [--no-browser] [--sync]
+       ${command} use <claude|codex> <1|2|3> [--sync]
        ${command} adopt claude <1|2|3>
        ${command} help
 
-Only the owner runs login, use and adopt. Changes apply on this host only.
+Only the owner runs login, use and adopt. Without --sync, changes apply on this host only.
+${syncHelp}
 Use --no-browser with Codex or Antigravity. Sign in to Codex 1 first.
 Antigravity has one login per host. Sign in at a terminal to refresh the quota rail.
 The use command selects the account for new sessions, enables its meter and updates Herdr Role models.` : `Usage: ${command} [status]
-       ${command} login codex <1|2|3> [--no-browser]
-       ${command} use codex <1|2|3>
+       ${command} login codex <1|2|3> [--no-browser] [--sync]
+       ${command} use codex <1|2|3> [--sync]
        ${command} help
 
-Only the owner runs login and use. Changes apply on this host only. Sign in to Codex 1 first.
+Only the owner runs login and use. Without --sync, changes apply on this host only. Sign in to Codex 1 first.
+${syncHelp}
 The use command selects the account for new sessions, enables its meter and updates Herdr Role models.`;
 const { AccountError, SLOTS } = claude;
 const account = accounts[Number(slot) - 1];
@@ -298,9 +304,92 @@ async function main() {
 	console.log(`Role models now uses ${family} ${slot}. Reopen the window to see the change.`);
 }
 
+// --sync: the same command on each connected machine of herdr-core. Only the words of the command go there, never a login.
+// The exit codes 94 to 97 are answers of this script; the account command does not use them. ACCOUNT answers 94 only after
+// the account command returned 0. An exit 0 can come from a shell that never ran the command, so it proves nothing, and a
+// foreign 94 to 97 becomes 0. The traps keep these shells alive after Ctrl-C, so that they report the code of the command.
+// A launcher without the account command would send the words to a model, so a comment does not count. When node comes
+// from the setup of an interactive shell (nvm), that shell starts ACCOUNT.
+const ACCOUNT = `trap : INT
+"$0" account "$@"
+code=$?
+case $code in 0) exit 94;; 9[4-7]) exit 0;; esac
+exit $code`;
+const REMOTE = `PATH="$PATH:$HOME/.local/bin"
+run=$1; shift
+launcher=$(command -v "$0") || exit 97
+grep -q "^[^#]*node [^#]*account[.]mjs" "$launcher" || exit 96
+if [ "$2" = antigravity ] && [ "$(uname -s)" = Darwin ]; then exit 95; fi
+command -v node >/dev/null && exec /bin/sh -c "$run" "$launcher" "$@"
+trap : INT
+"\${SHELL:-/bin/sh}" -lic 'exec /bin/sh -c "$0" "$@"' "$run" "$launcher" "$@"
+code=$?
+case $code in 9[5-7]) exit 0;; esac
+exit $code`;
+const quote = text => `'${text.replaceAll("'", "'\\''")}'`;
+
+// The machine list, or undefined. As for hc itself, an explicit HC_SOCKET wins; else the lock file names the socket of the
+// running core. Without a usable state folder, hc never starts a core.
+function machines() {
+	try {
+		const state = process.env.XDG_STATE_HOME || join(homedir(), ".local/state");
+		const socket = process.env.HC_SOCKET || readFileSync(join(state, "herdr-core", process.env.HC_SESSION || "default", "core.lock"), "utf8").trim();
+		if (!process.env.HC_SOCKET && !isAbsolute(socket)) return;
+		const result = spawnSync("hc", ["machine", "ls", "--json"], { encoding: "utf8", timeout: 10_000,
+			env: { ...process.env, XDG_STATE_HOME: "/dev/null", HC_SOCKET: socket } });
+		const list = result.status === 0 && JSON.parse(result.stdout).machines;
+		if (Array.isArray(list) && list.every(m => [m.name, m.state, m.target].every(v => typeof v === "string"))) return list;
+	} catch { /* No hc, no running core or no valid list. */ }
+}
+
+function syncMachines() {
+	const list = machines();
+	if (!list) {
+		console.error("This machine is done. No other machine was reached: hc gave no machine list.");
+		return 3;
+	}
+	const base = args.filter(arg => arg !== "--no-browser");
+	const words = verb === "login" && family !== "claude" ? [...base, "--no-browser"] : base;
+	const there = `Run there: ${command} ${words.join(" ")}`;
+	const remote = ["exec /bin/sh -c", ...[REMOTE, name, ACCOUNT, ...words].map(quote)].join(" ");
+	const lines = ["this machine: done"];
+	let code = 0;
+	const failed = text => { code = 3; return text; };
+	// Ctrl-C ends the ssh of one machine, not the next ones.
+	process.on("SIGINT", () => {});
+	for (const entry of list) {
+		const { name: machine, state, target, via } = entry;
+		const report = text => lines.push(`${machine}: ${text}`);
+		// Two sessions of herdr-core on one machine have the same accounts. The first connected one counts.
+		const counts = list.find(m => m.target === target && m.state === "connected" && !m.via);
+		if (counts && counts !== entry && !via) { report(`the same machine as ${counts.name}, see the result of ${counts.name}`); continue; }
+		if (state !== "connected") { report(`not connected (${state}). ${there}`); continue; }
+		// A "via" machine has a command in place of an ssh target, and that command carries no terminal.
+		if (via) { report(failed(`not done, hc does not reach it with ssh. ${there}`)); continue; }
+		console.log(`\n${machine}: ${command} ${words.join(" ")}`);
+		// -S none: a shared connection would keep its own time limits.
+		const { status, signal, error } = spawnSync("ssh", ["-t", "-S", "none", "-o", "ConnectTimeout=10",
+			"-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=4", "--", target, remote], { stdio: "inherit" });
+		if (status === 94) report("done");
+		else if (status === 97) report(`skipped, no ${name} on its PATH or in ~/.local/bin`);
+		else if (status === 96) report(failed(`failed, no account command found in ${name} there. Update the kit there. ${there}`));
+		else if (status === 95) report(failed(`not done, this login needs Mac Terminal. Run there: ${command} ${base.join(" ")}`));
+		else if (error) report(failed(`failed, cannot run ssh. ${there}`));
+		// No answer of the account command: a shell that stopped early, a lost or refused connection (255) or a stopped ssh.
+		else if (!status || status === 255) report(failed(`result unclear (${signal ?? `ssh exit code ${status}`}). Run there first: ${command} status. If the change is missing: ${command} ${words.join(" ")}`));
+		else report(failed(`failed (exit code ${status}). ${there}`));
+	}
+	console.log(`\n${lines.join("\n")}`);
+	return code;
+}
+
 try { await main(); }
 catch (error) {
 	if (pending) console.error(`The login is saved. Check ${pending}, then run: ${command} use ${family} ${slot}`);
 	else console.error(error instanceof AccountError ? error.message.replace(/claude-account (login|adopt|use)/g, `${command} $1 claude`) : "Check the local account files.");
 	process.exitCode = pending || error.partial ? 3 : 2;
+}
+if (sync) {
+	if (process.exitCode) console.error("The command ran on no other machine.");
+	else process.exitCode = syncMachines();
 }

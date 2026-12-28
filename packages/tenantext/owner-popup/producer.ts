@@ -108,16 +108,13 @@ const EVENT_LOG_NAME = "producer-events.jsonl";
 const EVENT_LOG_MAX_BYTES = 1024 * 1024;
 /**
  * The limit of one `hc send`. herdr-core holds a send while a person's draft sits unsent in the terminal, up to
- * 60 seconds after the last key (`draft_wait`), and for a quiet pause of a few seconds after a key. The limit is
- * above that hold, so a normal hold does not end as an unknown result. A press of Send skips the hold on a core whose
- * `terminal.send` has the `no_draft_wait` parameter (`hc send --no-draft-wait`): text left in the prompt is then
- * submitted together with the answer. An older core keeps the hold.
+ * `draft_wait` seconds after the last key (60 by default), and for a quiet pause of a few seconds after a key. The
+ * limit is above that hold, so a normal hold does not end as an unknown result. After the hold, herdr-core submits text
+ * left in the prompt together with the answer: `hc send` has no option that refuses instead.
  */
 export const HC_SEND_TIMEOUT_MS = 75_000;
-/** The limit of one `hc get` or `hc schema`. */
+/** The limit of one `hc get`. */
 const HC_QUERY_TIMEOUT_MS = 10_000;
-/** A read of a kept `hc schema` answer older than this starts a background refresh: a core restart can change it. */
-const HC_SCHEMA_MAX_AGE_MS = 60_000;
 /** After a good send with no turn-start of the address (a session without the hook), the pending form ends then. */
 export const RECEIPT_PENDING_FALLBACK_MS = 20_000;
 // Event file name forms (shared between owner-popup-hook.mjs and producer.ts):
@@ -165,14 +162,32 @@ const HC_ENV_KEYS = [
 
 export interface TerminalRecord {
 	address: string;
-	/** Explicit identity fields for a compatibility retry. Never infer these from the address. */
-	instance?: { address: string; pid: number; createdMs: number; space: string; role: string };
+	/** The address, the process ID and the creation time in one text; absent when `hc get` lacks one of them. */
+	instance?: string;
 	name?: string;
 	/** The space of the terminal from its label `where` (see `spaceOfTerminal`). */
 	space?: string;
 	state?: string;
 	agentStatus?: string;
+	/** The program in front, for example `claude-code`. */
+	app?: string;
 	role?: string;
+}
+
+/**
+ * The last line of an open panel of Claude Code, for example `enter to confirm · esc to cancel`. The panel takes the keys
+ * while the box below it looks empty, and herdr-core reports `done`. The same pattern is in _common.py of the herdr skill
+ * and in orders.mjs of commandr.
+ */
+const PANEL_KEYS = /· esc to (?!interrupt\b)[a-z ]+$/iu;
+
+/** True when a screen of Claude Code shows an open panel directly above the input box, below it, or with no box. */
+function panelIn(screen: string): boolean {
+	const lines = screen.split("\n").map((line) => line.trim());
+	const rules = lines.flatMap((line, i) => (/^─.*─$/u.test(line) && line.split("─").length > 10 ? [i] : []));
+	const [top, bottom] = rules.length > 1 ? rules.slice(-2) : [lines.length, lines.length];
+	const above = lines.slice(0, top).filter(Boolean).at(-1) ?? "";
+	return [above, ...lines.slice(bottom + 1)].some((line) => PANEL_KEYS.test(line));
 }
 
 export interface HcSendResult {
@@ -180,44 +195,18 @@ export interface HcSendResult {
 	code: number;
 	detail: string;
 	unknown?: boolean;
+	/** `hc send` typed the line and saw no turn start (`started` false): an open panel can have taken it. */
+	noTurn?: boolean;
 	/** The producer aborted the send (a new report of the address came): the line counts as not sent. */
 	aborted?: boolean;
-	/** The `hc` client refused `--no-draft-wait` (exit 2, usage error), and this result is of the plain send after it. */
-	plainAfterUsage?: boolean;
-	/** The `hc` client refused `--no-draft-wait`, and the check before the plain send failed: nothing was sent. */
-	withheld?: boolean;
-}
-
-/** The check before the plain send after a usage refusal: `drain` can wait, `canGo` decides with no wait. */
-export interface PlainSendCheck {
-	drain(): Promise<void>;
-	canGo(): boolean;
 }
 
 export interface HcClient {
 	get(address: string): Promise<TerminalRecord | null>;
-	/**
-	 * An abort of `signal` ends the client process; a client that ends during the draft hold types nothing.
-	 * With `noDraftWait`, the send adds `--no-draft-wait`; a usage refusal of the flag sends one time again without it.
-	 * Both attempts share one limit of `HC_SEND_TIMEOUT_MS`. Before that plain send, `beforePlain.drain` runs and then
-	 * `beforePlain.canGo`, with no wait between `canGo` and the start of the child: when `canGo` gives false (or one of
-	 * them throws), the plain send does not start, and the result has `withheld`.
-	 */
-	send(
-		address: string,
-		text: string,
-		signal?: AbortSignal,
-		noDraftWait?: boolean,
-		beforePlain?: PlainSendCheck,
-	): Promise<HcSendResult>;
-	/**
-	 * The kept answer: true when the running core has `hc send --no-draft-wait`. It never waits: with no answer yet it
-	 * is false. When no answer exists or the kept answer is older than about 60 seconds, it starts a background refresh
-	 * and still gives the kept answer at once. A failed check is false.
-	 */
-	noDraftWait?(): boolean;
-	/** Start a background `hc schema` check (or join the one in flight). It never rejects. */
-	refreshNoDraftWait?(): Promise<boolean>;
+	/** True when the screen of a Claude Code terminal shows an open panel; false also when it cannot be read. */
+	panelOpen?(address: string): Promise<boolean>;
+	/** An abort of `signal` ends the client process; a client that ends during the draft hold types nothing. */
+	send(address: string, text: string, signal?: AbortSignal): Promise<HcSendResult>;
 	/**
 	 * True only when herdr-core says that the terminal does not exist (`hc get` gives an error of the kind
 	 * `not_found`), or that it is not live (`hc get` gives a record whose `state` is not `live`, for example
@@ -256,8 +245,8 @@ interface DeliveryOutcome {
 }
 
 /**
- * A send whose `hc send` gave no result: a later press whose checked rows give the same line sends this line again
- * with its receipt.
+ * A send whose `hc send` gave no result or saw no turn start: a later press whose checked rows give the same line
+ * sends this line again with its receipt.
  */
 interface UnknownSend {
 	/** Generation of the address at the first try; a new report or a Close bumps it, and a turn-start ends the retry. */
@@ -270,6 +259,7 @@ interface UnknownSend {
 	/** The receipt file of the first try and its creation time. */
 	receiptPath: string;
 	receiptCreatedAtMs: number;
+	noTurn: boolean;
 }
 
 /**
@@ -350,109 +340,10 @@ export function spaceOfTerminal(labels: Record<string, unknown>): string | undef
 }
 
 /**
- * True when the JSON of `hc schema` has the method `terminal.send` with the parameter `no_draft_wait`.
- * Text that is not that JSON gives false.
- */
-export function schemaHasNoDraftWait(schemaJson: string): boolean {
-	try {
-		const data = JSON.parse(schemaJson) as unknown;
-		if (!isPlainObject(data) || !Array.isArray(data.methods)) return false;
-		const method = data.methods.find((m) => isPlainObject(m) && m.name === "terminal.send");
-		if (!isPlainObject(method) || !Array.isArray(method.params)) return false;
-		return method.params.some((param) => isPlainObject(param) && param.name === "no_draft_wait");
-	} catch {
-		return false;
-	}
-}
-
-/** True when a failed `hc` run printed a JSON error of the kind `usage` (an old client refused a flag). */
-function isUsageError(stderr: string): boolean {
-	try {
-		const data = JSON.parse(stderr.trim()) as unknown;
-		return isPlainObject(data) && isPlainObject(data.error) && data.error.kind === "usage";
-	} catch {
-		return false;
-	}
-}
-
-/**
- * Run `hc get <address> --json`, `hc schema` and `hc send` (never `--force` or `--if`, minimal child environment).
+ * Run `hc get <address> --json` and `hc send` (never `--force`, `--if` or `--no-draft-wait`, minimal child environment).
  */
 export function createHcClient(hcBin = "hc", env: NodeJS.ProcessEnv = process.env): HcClient {
-	let schemaAnswer: { value: boolean; atMs: number } | undefined;
-	let schemaCheck: Promise<boolean> | undefined;
-	/** Counts the usage refusals of the flag: a schema check that started before a refusal must not undo it. */
-	let usageRefusals = 0;
-	const refreshNoDraftWait = (): Promise<boolean> => {
-		if (schemaCheck) return schemaCheck;
-		const refusalsAtStart = usageRefusals;
-		const check = new Promise<boolean>((resolveDone) => {
-			const settle = (found: boolean): void => {
-				// The client refused the flag while this check ran: the refusal stands until a later check.
-				const value = found && usageRefusals === refusalsAtStart;
-				// A monotonic clock: a step of the wall clock must not change the age of the answer.
-				schemaAnswer = { value, atMs: performance.now() };
-				resolveDone(value);
-			};
-			try {
-				const childEnv = buildHcEnv(env);
-				execFile(hcBin, ["schema"], { timeout: HC_QUERY_TIMEOUT_MS, env: childEnv, maxBuffer: 16 * 1024 * 1024 }, (error, stdout) => {
-					settle(!error && schemaHasNoDraftWait(stdout));
-				});
-			} catch {
-				// A synchronous launch failure counts as a failed check.
-				settle(false);
-			}
-		});
-		schemaCheck = check;
-		// Clear the in-flight slot when the check ends, so a later refresh runs again.
-		void check.finally(() => {
-			if (schemaCheck === check) schemaCheck = undefined;
-		});
-		return check;
-	};
-	const runSend = (
-		args: string[],
-		signal: AbortSignal | undefined,
-		timeoutMs: number,
-	): Promise<HcSendResult & { stderr: string }> => {
-		// Start no child for a send that is already aborted.
-		if (signal?.aborted) return Promise.resolve({ ok: false, code: 1, aborted: true, detail: "aborted", stderr: "" });
-		const childEnv = buildHcEnv(env);
-		return new Promise((resolveDone) => {
-			execFile(hcBin, args, { timeout: timeoutMs, env: childEnv, signal }, (error, stdout, stderr) => {
-				if (!error) {
-					resolveDone({ ok: true, code: 0, detail: stdout.trim(), stderr });
-					return;
-				}
-				if (signal?.aborted) {
-					resolveDone({ ok: false, code: 1, aborted: true, detail: "aborted", stderr });
-					return;
-				}
-				const execErr = error as NodeJS.ErrnoException & {
-					code?: number | string | null;
-					killed?: boolean;
-					signal?: string | null;
-				};
-				const hasExitCode = typeof execErr.code === "number" && execErr.code !== 0;
-				const unknown = Boolean(execErr.killed || execErr.signal || !hasExitCode);
-				const code = hasExitCode ? Number(execErr.code) : 1;
-				resolveDone({
-					ok: false,
-					code,
-					unknown,
-					detail: (stderr || stdout || error.message).trim().slice(0, 200),
-					stderr,
-				});
-			});
-		});
-	};
 	return {
-		noDraftWait(): boolean {
-			if (!schemaAnswer || performance.now() - schemaAnswer.atMs >= HC_SCHEMA_MAX_AGE_MS) void refreshNoDraftWait();
-			return schemaAnswer?.value ?? false;
-		},
-		refreshNoDraftWait,
 		gone(address: string): Promise<boolean> {
 			if (!isValidReceiptAddress(address)) return Promise.resolve(false);
 			const childEnv = buildHcEnv(env);
@@ -519,14 +410,13 @@ export function createHcClient(hcBin = "hc", env: NodeJS.ProcessEnv = process.en
 						resolveDone({
 							address: typeof data.address === "string" ? data.address : address,
 							name,
-							instance: typeof data.address === "string" && typeof data.pid === "number" && Number.isSafeInteger(data.pid) && data.pid > 0
-								&& typeof data.created_ms === "number" && Number.isFinite(data.created_ms) && data.created_ms > 0
-								&& typeof labels["herdr.space"] === "string" && labels["herdr.space"] && typeof labels["skill.role"] === "string"
-								? { address: data.address, pid: data.pid, createdMs: data.created_ms, space: labels["herdr.space"], role: labels["skill.role"] }
+							instance: typeof data.address === "string" && typeof data.pid === "number" && typeof data.created_ms === "number"
+								? `${data.address} ${data.pid} ${data.created_ms}`
 								: undefined,
 							space: spaceOfTerminal(labels),
 							state: typeof data.state === "string" ? data.state : undefined,
 							agentStatus,
+							app: typeof statusObj?.app === "string" ? statusObj.app : undefined,
 							role,
 						});
 					} catch {
@@ -535,50 +425,53 @@ export function createHcClient(hcBin = "hc", env: NodeJS.ProcessEnv = process.en
 				});
 			});
 		},
-		async send(
-			address: string,
-			text: string,
-			signal?: AbortSignal,
-			noDraftWait = false,
-			beforePlain?: PlainSendCheck,
-		): Promise<HcSendResult> {
-			if (!isValidReceiptAddress(address)) return { ok: false, code: 2, detail: "invalid address" };
-			if (signal?.aborted) return { ok: false, code: 1, aborted: true, detail: "aborted" };
+		panelOpen(address: string): Promise<boolean> {
+			if (!isValidReceiptAddress(address)) return Promise.resolve(false);
+			const childEnv = buildHcEnv(env);
+			return new Promise((resolveDone) => {
+				execFile(hcBin, ["read", address, "--json"], { timeout: HC_QUERY_TIMEOUT_MS, env: childEnv }, (error, stdout) => {
+					try {
+						const data = JSON.parse(error ? "null" : stdout) as unknown;
+						resolveDone(isPlainObject(data) && typeof data.text === "string" && panelIn(data.text));
+					} catch {
+						resolveDone(false);
+					}
+				});
+			});
+		},
+		send(address: string, text: string, signal?: AbortSignal): Promise<HcSendResult> {
+			if (!isValidReceiptAddress(address)) return Promise.resolve({ ok: false, code: 2, detail: "invalid address" });
+			// Start no child for a send that is already aborted.
+			if (signal?.aborted) return Promise.resolve({ ok: false, code: 1, aborted: true, detail: "aborted" });
 			// No `--if`: a coordinator at its prompt reports `idle`, `done`, or `working` while it holds background
 			// waits, and `--if idle` refuses `done` and `working`. The hook events decide that it sits at its prompt.
-			// `--no-draft-wait` is not `--force`: herdr-core still refuses a blocked terminal.
-			const plainArgs = ["send", address, text];
-			// One limit for the press: the plain attempt after a usage refusal gets only the time that is left.
-			// A monotonic clock: a backward step of the wall clock must not give the plain attempt more time.
-			const deadlineMs = performance.now() + HC_SEND_TIMEOUT_MS;
-			if (noDraftWait) {
-				const { stderr, ...first } = await runSend([...plainArgs, "--no-draft-wait"], signal, HC_SEND_TIMEOUT_MS);
-				// An old client refuses the flag before it sends anything: send one time again without it.
-				if (first.ok || first.unknown || first.aborted || first.code !== 2 || !isUsageError(stderr)) return first;
-				// This client does not know the flag: the answer is "no option" until the next schema refresh.
-				usageRefusals += 1;
-				if (schemaAnswer) schemaAnswer = { value: false, atMs: schemaAnswer.atMs };
-				// The flagged child ran for a while: the producer checks again that the plain line can still go out.
-				const withheld: HcSendResult = { ok: false, code: first.code, withheld: true, detail: "plain send withheld" };
-				try {
-					await beforePlain?.drain();
-				} catch {
-					return withheld;
-				}
-				const leftMs = Math.min(HC_SEND_TIMEOUT_MS, Math.floor(deadlineMs - performance.now()));
-				// No time left: the refusal stands, and nothing was sent.
-				if (leftMs <= 0) return first;
-				// No wait between this check and the start of the child: a decider answer cannot come between them.
-				try {
-					if (!beforePlain || !beforePlain.canGo()) return withheld;
-				} catch {
-					return withheld;
-				}
-				const { stderr: _plainStderr, ...plain } = await runSend(plainArgs, signal, leftMs);
-				return { ...plain, plainAfterUsage: true };
-			}
-			const { stderr: _stderr, ...result } = await runSend(plainArgs, signal, HC_SEND_TIMEOUT_MS);
-			return result;
+			// No `--no-draft-wait`: it submits the unsent text of the owner together with the answer.
+			const childEnv = buildHcEnv(env);
+			return new Promise((resolveDone) => {
+				execFile(hcBin, ["send", "--json", address, text], { timeout: HC_SEND_TIMEOUT_MS, env: childEnv, signal }, (error, stdout, stderr) => {
+					if (!error) {
+						let started: unknown;
+						try { started = (JSON.parse(stdout) as { started?: unknown } | null)?.started; } catch { /* no JSON */ }
+						resolveDone(started === false
+							? { ok: false, code: 0, unknown: true, noTurn: true, detail: "no turn started" }
+							: { ok: true, code: 0, detail: stdout.trim() });
+						return;
+					}
+					if (signal?.aborted) {
+						resolveDone({ ok: false, code: 1, aborted: true, detail: "aborted" });
+						return;
+					}
+					const execErr = error as NodeJS.ErrnoException & {
+						code?: number | string | null;
+						killed?: boolean;
+						signal?: string | null;
+					};
+					const hasExitCode = typeof execErr.code === "number" && execErr.code !== 0;
+					const unknown = Boolean(execErr.killed || execErr.signal || !hasExitCode);
+					const code = hasExitCode ? Number(execErr.code) : 1;
+					resolveDone({ ok: false, code, unknown, detail: (stderr || stdout || error.message).trim().slice(0, 200) });
+				});
+			});
 		},
 	};
 }
@@ -615,25 +508,6 @@ export async function createProducer(options: ProducerOptions = {}): Promise<Pro
 	const hc = options.hc ?? createHcClient(options.hcBin ?? "hc");
 	const printOnly = options.printOnly ?? false;
 	const demoMode = options.demoMode ?? false;
-	// Learn in the background whether the running core can skip the draft hold on a send (`hc schema`): at start and
-	// when a report arrives. A press reads the kept answer and never waits for this check.
-	const refreshNoDraftWait = (): void => {
-		if (printOnly) return;
-		try {
-			void Promise.resolve(hc.refreshNoDraftWait?.()).catch(() => false);
-		} catch {
-			// An injected client that throws counts as no option.
-		}
-	};
-	/** The kept answer, with no wait. A throw from an injected client gives false. */
-	const readNoDraftWait = (): boolean => {
-		try {
-			return hc.noDraftWait?.() === true;
-		} catch {
-			return false;
-		}
-	};
-	refreshNoDraftWait();
 	const onPrint = options.onPrint ?? ((line: string) => process.stdout.write(`${line}\n`));
 	const pickLogPath = options.pickLogPath;
 	const dummiesFile = options.dummiesFile ?? dummiesStatePath();
@@ -752,8 +626,11 @@ export async function createProducer(options: ProducerOptions = {}): Promise<Pro
 	const withdrawnText = (address: string): string =>
 		`Answers for ${address} not sent: an action on its surface came after the send request. The rows stay; check them and press Send again.`;
 	const reuseMinutes = Math.floor((RECEIPT_MAX_AGE_MS - HC_SEND_TIMEOUT_MS) / 60_000);
+	const unknownCause = (noTurn: boolean): string => noTurn
+		? "the answer was typed, but no turn started, so an open panel can have taken it"
+		: `hc send gave no result in ${HC_SEND_TIMEOUT_MS / 1000} seconds`;
 	const unknownText = (address: string): string =>
-		`Send status unknown for ${address}: hc send gave no result in ${HC_SEND_TIMEOUT_MS / 1000} seconds. The answer can still arrive; check the terminal. The rows stay. For ${reuseMinutes} minutes, a press of Send with the same checked answers sends the same line with the same receipt, so ${address} accepts it only one time. When the checked answers differ, or after that time, the press ends the old receipt and sends the checked answers with a new receipt.`;
+		`Send status unknown for ${address}: ${unknownCause(unknownSends.get(address)?.noTurn ?? false)}. The answer can still arrive; check the terminal. The rows stay. For ${reuseMinutes} minutes, a press of Send with the same checked answers sends the same line with the same receipt, so ${address} accepts it only one time. When the checked answers differ, or after that time, the press ends the old receipt and sends the checked answers with a new receipt.`;
 	/** A refusal text; after an unknown send of the same cards, the unknown text stays in front of it. */
 	const withUnknownNote = (address: string, gen: number, text: string): string =>
 		unknownSends.get(address)?.gen === gen ? `${unknownText(address)} ${text}` : text;
@@ -1225,12 +1102,31 @@ export async function createProducer(options: ProducerOptions = {}): Promise<Pro
 		return counts;
 	};
 
+	/** The addresses with a Send that waits in the action queue or runs. */
+	const waitingSends = new Set<string>();
+	/**
+	 * Queue one client action. A second Send of an address is refused at its arrival until the first one has its result:
+	 * in the queue it would run after an unknown result, as a retry that the owner did not decide.
+	 */
+	const enqueueAction = (rawText: string, client?: LocalWsClient): Promise<{ handled: boolean; reason?: string }> => {
+		const parsed = parseActionEnvelope(rawText);
+		const sendTo = parsed.ok && parsed.name === "send" ? parsed.surfaceAddress : undefined;
+		if (sendTo !== undefined && waitingSends.has(sendTo)) return Promise.resolve({ handled: false, reason: "send-in-flight" });
+		if (sendTo !== undefined) waitingSends.add(sendTo);
+		const arrived = countArrival(rawText);
+		const job = actionQueue.then(() => processAction(rawText, arrived, client)).finally(() => {
+			if (sendTo !== undefined) waitingSends.delete(sendTo);
+		});
+		actionQueue = job.catch(() => {});
+		return job;
+	};
+
 	/**
 	 * The one send path for a press: `hc get`, events poll, then the final step. A coordinator with cards sits at
 	 * its prompt (its Stop event came, its next turn-start did not), so the status of `hc get` does not hold the
 	 * answer. The final step checks synchronously, with no `await` before the receipt: the generation, the arrival
-	 * count of the address against the count of the press, and the terminal `live` in this lookup. Then one frozen
-	 * list of the rows to send, one receipt, `hc send` (never `--force`), pick log, card removal. `inFlightSend` covers
+	 * count of the address against the count of the press, and the terminal of the report, `live`, in this
+	 * lookup. Then one frozen list of the rows to send, one receipt, `hc send` (never `--force`), pick log, card removal. `inFlightSend` covers
 	 * only the final step.
 	 */
 	async function deliverAnswers(
@@ -1241,6 +1137,8 @@ export async function createProducer(options: ProducerOptions = {}): Promise<Pro
 		acceptedVersions: ReadonlyMap<string, number>,
 	): Promise<DeliveryOutcome> {
 		const term = await hc.get(destination);
+		// The Enter of a send would choose an answer of an open panel of Claude Code.
+		const panel = term?.app === "claude-code" && ((await hc.panelOpen?.(destination)) ?? false);
 		await pollEventsNow();
 		if (!isCurrentGen(destination, gen)) {
 			return { handled: false, reason: "stale-after-get" };
@@ -1273,12 +1171,30 @@ export async function createProducer(options: ProducerOptions = {}): Promise<Pro
 			endGroupOfEndedTerminal(liveGroup, "press-surface-removed");
 			return { handled: false, reason: "terminal-gone" };
 		}
-		if (inFlightSend.has(destination)) {
-			return { handled: false, reason: "send-in-flight" };
+		// The report binds the terminal: the same program in the same terminal, still a coordinator. The agent status and
+		// the program in the foreground do not count.
+		const doubt = !liveGroup.instance
+			? "hc get gave no process ID or creation time for its terminal at the report"
+			: !term.instance || !term.state || !term.role
+				? "hc get gives no state, role, process ID or creation time for its terminal now"
+				: term.role !== "coordinator"
+					? `its terminal now has the role ${term.role}`
+					: term.instance !== liveGroup.instance
+						? "its terminal now runs another program than at the report"
+						: "";
+		if (doubt) {
+			logEvent("delivery", destination, liveGroup.reportDigest, "terminal-unverified");
+			showCards(liveGroup, withUnknownNote(destination, gen, `Nothing was sent to ${destination}: ${doubt}. The rows stay; check the terminal.`));
+			return { handled: false, reason: "terminal-unverified" };
+		}
+		if (panel) {
+			logEvent("delivery", destination, liveGroup.reportDigest, "panel-open");
+			showCards(liveGroup, withUnknownNote(destination, gen, `Nothing was sent now: a panel of Claude Code is open in the terminal ${destination}. Answer or close it there, then press Send again. The rows stay.`));
+			return { handled: false, reason: "panel-open" };
 		}
 		inFlightSend.add(destination);
 		try {
-			return await finishDelivery(destination, gen, liveGroup, term, acceptedVersions);
+			return await finishDelivery(destination, gen, liveGroup, acceptedVersions);
 		} finally {
 			inFlightSend.delete(destination);
 		}
@@ -1288,7 +1204,6 @@ export async function createProducer(options: ProducerOptions = {}): Promise<Pro
 		destination: string,
 		gen: number,
 		liveGroup: CoordinatorGroup,
-		original: TerminalRecord,
 		acceptedVersions: ReadonlyMap<string, number>,
 	): Promise<DeliveryOutcome> {
 		// The last synchronous step before the launch: ONE frozen list of the rows to send, from the live rows now
@@ -1439,50 +1354,22 @@ export async function createProducer(options: ProducerOptions = {}): Promise<Pro
 			logEvent("receipt", destination, digest, "written");
 		}
 
-		/**
-		 * Before the plain send after a usage refusal of the flag: drain the events, then the same report and no lock,
-		 * and each frozen row is still sendable in the live group with the same answer (the decider can mark a row risky
-		 * while the flagged child runs).
-		 */
-		let sameTerminal = false;
-		const recheck = async () => {
-			const fresh = await hc.get(destination);
-			const a = original.instance;
-			const b = fresh?.instance;
-			sameTerminal = Boolean(original.state === "live" && fresh?.state === "live" && a && b
-				&& a.address === destination && b.address === destination && a.role === "coordinator" && b.role === a.role
-				&& a.pid === b.pid && a.createdMs === b.createdMs && a.space === b.space);
-			await pollEventsNow();
-		};
-		let withheldBy = "locked" as "locked" | "rows-changed";
-		const plainCanGo = (): boolean => {
-			const live = findGroup(destination);
-			if (!sameTerminal || !isCurrentGen(destination, gen) || live?.locked) return false;
-			const liveSendable = live ? live.rows.filter(isRowAnswered) : [];
-			const same = rows.every((frozen) => {
-				const now = liveSendable.find((item) => item.row.label === frozen.row.label);
-				const a = now ? effectiveAnswer(now) : null;
-				const b = effectiveAnswer(frozen);
-				return Boolean(a && b && a.text === b.text && a.picked === b.picked && (now?.answerVersion ?? 0) === (frozen.answerVersion ?? 0));
-			});
-			if (!same) withheldBy = "rows-changed";
-			return same;
-		};
 		let result: HcSendResult;
 		const abort = new AbortController();
 		sendAborts.set(destination, abort);
 		sendingLabels.set(destination, labels);
 		try {
 			// No wait between the last checks and the launch of `hc send`: the press uses the answer known now.
-			const noDraftWait = readNoDraftWait();
-			logEvent("send", destination, digest, `${reuse ? "retry" : "first"}${noDraftWait ? "-no-draft-wait" : ""}`);
-			result = await hc.send(destination, wireLine, abort.signal, noDraftWait, { drain: recheck, canGo: plainCanGo });
-			if (result.plainAfterUsage) logEvent("send", destination, digest, "plain-after-usage");
+			logEvent("send", destination, digest, reuse ? "retry" : "first");
+			liveGroup.sendRunning = true;
+			broadcastSurfaceUpdate(liveGroup);
+			result = await hc.send(destination, wireLine, abort.signal);
 		} catch {
 			result = abort.signal.aborted
 				? { ok: false, code: 1, aborted: true, detail: "aborted" }
 				: { ok: false, code: 1, unknown: true, detail: "hc send threw" };
 		} finally {
+			liveGroup.sendRunning = false;
 			if (sendAborts.get(destination) === abort) sendAborts.delete(destination);
 			if (sendingLabels.get(destination) === labels) sendingLabels.delete(destination);
 		}
@@ -1494,35 +1381,7 @@ export async function createProducer(options: ProducerOptions = {}): Promise<Pro
 			logEvent("delivery", destination, digest, "aborted-new-report");
 			return { handled: false, reason: "hc-send-aborted" };
 		}
-		if (!result.ok && result.withheld) {
-			// The check before the plain send failed: nothing was sent. The reused receipt of a first try that can still
-			// arrive stays.
-			if (!reuse) removeReceipt(receiptPath);
-			if (!sameTerminal) {
-				if (isCurrentGen(destination, gen)) showCards(liveGroup, "Send withheld: cannot verify the same live coordinator.");
-				return { handled: false, reason: "terminal-unverified" };
-			}
-			if (withheldBy === "rows-changed") {
-				// A checked answer changed or needs Confirm now: the surface comes back with Send, not locked.
-				logEvent("delivery", destination, digest, "withheld-rows-changed");
-				if (isCurrentGen(destination, gen)) {
-					showCards(
-						liveGroup,
-						withUnknownNote(
-							destination,
-							gen,
-							`Answers for ${destination} not sent: a checked answer changed or needs Confirm. Check the rows and press Send again.`,
-						),
-					);
-				}
-				return { handled: false, reason: "rows-changed" };
-			}
-			// A turn-start came during the refused flagged send, as for a press on a locked surface.
-			logEvent("delivery", destination, digest, "withheld-locked");
-			if (isCurrentGen(destination, gen)) showCards(liveGroup, "");
-			return { handled: false, reason: "locked" };
-		}
-		logEvent("delivery", destination, digest, result.ok ? "ok" : result.unknown ? "hc-send-unknown" : `hc-send-failed-${result.code}`);
+		logEvent("delivery", destination, digest, result.ok ? "ok" : result.noTurn ? "hc-send-no-turn" : result.unknown ? "hc-send-unknown" : `hc-send-failed-${result.code}`);
 		// A turn-start during `hc send` locked the surface: the pending form ends at this result.
 		const turnStarted = Boolean(findGroup(destination)?.locked);
 		if (!result.ok) {
@@ -1535,9 +1394,9 @@ export async function createProducer(options: ProducerOptions = {}): Promise<Pro
 					for (const label of labels) maybe.add(label);
 					maybeSentLabels.set(destination, maybe);
 					if (turnStarted) {
-						showCards(liveGroup, `Send status unknown for ${destination}: hc send gave no result in ${HC_SEND_TIMEOUT_MS / 1000} seconds. The answer can still arrive; check the terminal.`);
+						showCards(liveGroup, `Send status unknown for ${destination}: ${unknownCause(result.noTurn ?? false)}. The answer can still arrive; check the terminal.`);
 					} else {
-						unknownSends.set(destination, { gen, baseLine, wireLine, labels, receiptPath, receiptCreatedAtMs });
+						unknownSends.set(destination, { gen, baseLine, wireLine, labels, receiptPath, receiptCreatedAtMs, noTurn: result.noTurn ?? false });
 						showCards(liveGroup, unknownText(destination));
 					}
 				}
@@ -1559,7 +1418,11 @@ export async function createProducer(options: ProducerOptions = {}): Promise<Pro
 		unknownSends.delete(destination);
 		endMaybeSent(destination, labels);
 		recordPickLog(pickLogPath, rows);
-		if (isCurrentGen(destination, gen)) removeSentRows(liveGroup, labels, turnStarted ? "turn-started" : "await-turn");
+		if (isCurrentGen(destination, gen)) {
+			// The pending form can stay until the turn-start: draw it without the line about unsent text.
+			broadcastSurfaceUpdate(liveGroup);
+			removeSentRows(liveGroup, labels, turnStarted ? "turn-started" : "await-turn");
+		}
 		return { handled: true };
 	}
 
@@ -1906,7 +1769,6 @@ export async function createProducer(options: ProducerOptions = {}): Promise<Pro
 			return { accepted: false, reason: "older-event" };
 		}
 		lastEventTimes.set(input.address, input.eventTimeMs ?? performance.timeOrigin + performance.now());
-		refreshNoDraftWait();
 		// The rows in the line of a send in flight, or in the line of an unknown send since the last report (also one
 		// before a turn-start), may have reached the coordinator: they give nothing to a new row.
 		const maybeSent = new Set([...(sendingLabels.get(input.address) ?? []), ...(maybeSentLabels.get(input.address) ?? [])]);
@@ -1931,14 +1793,14 @@ export async function createProducer(options: ProducerOptions = {}): Promise<Pro
 		};
 		let coordName = input.name;
 		let coordSpace = input.space;
+		if (!input.skipRoleCheck && !dummiesOn(dummiesFile, "claude")) {
+			return rejectNoReplacement("dummies-off");
+		}
+		const term = input.skipRoleCheck && printOnly ? null : await hc.get(input.address);
+		if (!isCurrentGen(input.address, gen)) {
+			return { accepted: false, reason: "superseded" };
+		}
 		if (!input.skipRoleCheck) {
-			if (!dummiesOn(dummiesFile, "claude")) {
-				return rejectNoReplacement("dummies-off");
-			}
-			const term = await hc.get(input.address);
-			if (!isCurrentGen(input.address, gen)) {
-				return { accepted: false, reason: "superseded" };
-			}
 			if (!term || term.role !== "coordinator") {
 				return rejectNoReplacement(term ? `role-${term.role ?? "unknown"}` : "hc-get-failed");
 			}
@@ -1967,6 +1829,7 @@ export async function createProducer(options: ProducerOptions = {}): Promise<Pro
 			address: input.address,
 			revision,
 			reportDigest,
+			instance: term?.instance,
 			...(cleanName ? { name: cleanName } : {}),
 			...(cleanSpace ? { space: cleanSpace } : {}),
 			excerpt: extracted.excerpt,
@@ -2201,14 +2064,13 @@ export async function createProducer(options: ProducerOptions = {}): Promise<Pro
 		onMessage: (client, text) => {
 			const queued = pendingActionsByClient.get(client.id) ?? 0;
 			if (queued >= maxPendingActionsPerClient) return;
-			const arrived = countArrival(text);
 			pendingActionsByClient.set(client.id, queued + 1);
-			const job = actionQueue.then(() => processAction(text, arrived, client)).finally(() => {
+			const job = enqueueAction(text, client).finally(() => {
 				const cur = pendingActionsByClient.get(client.id) ?? 0;
 				if (cur <= 1) pendingActionsByClient.delete(client.id);
 				else pendingActionsByClient.set(client.id, cur - 1);
 			});
-			actionQueue = job.catch(() => {});
+			job.catch(() => {});
 		},
 		onActivity: touch,
 	});
@@ -2281,12 +2143,7 @@ export async function createProducer(options: ProducerOptions = {}): Promise<Pro
 		getState: () => structuredClone(state),
 		addReport,
 		handleTurnStart,
-		handleRawAction: (rawText: string) => {
-			const arrived = countArrival(rawText);
-			const result = actionQueue.then(() => processAction(rawText, arrived));
-			actionQueue = result.catch(() => {});
-			return result;
-		},
+		handleRawAction: (rawText: string) => enqueueAction(rawText),
 		pollEventsNow,
 		async waitForPendingWork() {
 			await pollChain;

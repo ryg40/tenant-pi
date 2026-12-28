@@ -67,11 +67,13 @@ export function quotaCandidates(quota: QuotaView, paint: Paint, aged: Aged, now:
     if (a.login === false) return onlyLow ? undefined : `${name} ${paint.fg("dim", NO_LOGIN)}`;
     if (a.state === "unknown" && a.label.trim() === "Google") return onlyLow ? undefined : `${name} ${paint.fg("dim", "unknown")}`;
     const windows = a.windows.filter(w => !onlyLow || w.alert);
-    if (!windows.length) return undefined;
+    // An expired login keeps its last chips, then a dim mark. With no chips the mark stands alone, as `no login` does.
+    const expired = a.expired ? paint.fg("dim", LOGIN_EXPIRED) : undefined;
+    if (!windows.length) return expired && !onlyLow ? `${name} ${expired}` : undefined;
     // `padChips`: without color a chip before a later chip pads to the cells of the color chip, so a glyph moves no later chip.
     const padded = (text: string, i: number) => padChips && !paint.color && i < windows.length - 1 ? text.padEnd(chip) : text;
     const chips = windows.map((w, i) => padded(quotaChip(w, paint, { width: chip, aged: w.alert ? aged(w.alert.key) : false }), i) + reset(w.resetsAt, w.alert ? low : normal, padResets && i < windows.length - 1));
-    return `${name} ${chips.join(" ")}`;
+    return joinParts([`${name} ${chips.join(" ")}`, expired], " ");
   };
   const tail = (route: boolean) => [route && quota.route ? (quota.route.alert ? paintAlert(paint, quota.route.alert, aged) : paint.fg(quota.route.kind, quota.route.text)) : undefined, quota.stale ? paint.fg("dim", "stale") : undefined,
     quota.more ? paint.fg("dim", `+${quota.more}`) : undefined];
@@ -102,6 +104,7 @@ type ResetForm = "none" | "relative";
 type PeriodForm = "none" | "short" | "full";
 const RESET_WIDTH = "↺ 23h 59m".length;
 const NO_LOGIN = "no login";
+const LOGIN_EXPIRED = "login expired";
 /**
  * `accounts` names the quota accounts of a row, in display order. `alerts` holds the keys of the alerts that the row shows,
  * `hidden` the keys that the fullest form of its accounts shows and this row does not. `more`: the row shows `+N`.
@@ -118,7 +121,7 @@ const STACKED_FAMILY = "Claude";
 const stacks = (quota: QuotaView) => placedAccounts(quota).filter(a => accountFamily(a.label) === STACKED_FAMILY).length > 1;
 const fits = (candidate: Candidate | undefined, max: number) => candidate !== undefined && (candidate.minWidth ?? 0) <= max && visibleWidth(candidate.text) <= max;
 /** An account with no windows, no error and a login has nothing to show and takes no place. */
-const placedAccounts = (quota: QuotaView) => quota.accounts.filter(a => a.alert || a.windows.length || a.login === false);
+const placedAccounts = (quota: QuotaView) => quota.accounts.filter(a => a.alert || a.windows.length || a.login === false || a.expired);
 /**
  * The index of the account that carries the Codex route: the routed account, else the last Codex account with a login,
  * else the last Codex account. -1 when no Codex account is in the list: the route never goes to another provider.
@@ -563,11 +566,11 @@ export function detailedReport(data: DashboardSnapshot, context: ContextService,
     freshnessLine("REPO", data.git),
     data.git.repo ? `Repository:${data.git.repo}; branch:${data.git.branch}; staged:${data.git.staged}; unstaged:${data.git.unstaged}; untracked:${data.git.untracked}; ahead:${data.git.ahead ?? "n/a"}; behind:${data.git.behind ?? "n/a"}; worktrees:${data.git.worktrees}; current:${data.git.worktree}` : "",
     limits ? [freshnessLine("LIMITS", limits), `route:${limits.route.selected ?? "n/a"} (${limits.route.state})`,
-      ...limits.accounts.map(a => a.login === false ? `${a.label}: no login` : `${a.label}: ${a.state}; ${windows(a) || "no windows"}${a.plan ? `; plan:${a.plan}` : ""}`),
+      ...limits.accounts.map(a => a.login === false ? `${a.label}: no login` : `${a.label}: ${a.state}; ${windows(a) || "no windows"}${a.plan ? `; plan:${a.plan}` : ""}${a.expired ? "; login expired" : ""}`),
       "Period end: the saved subscription active-until time of the account login. It is cached evidence, not a verified billing, renewal or payment date. Provider checked is the age of the evidence; collected is only the local read. Stale: the provider check is over 24 hours old or its time is unknown.",
       ...limits.accounts.map(periodLine)].join("\n") : "LIMITS unavailable",
     data.anthropic ? [freshnessLine("ANTHROPIC", data.anthropic), `source:${data.anthropic.source ?? "n/a"}; plan:${data.anthropic.plan ?? "n/a"}`,
-      ...data.anthropic.accounts.map(a => `${a.label}: ${a.state}; ${windows(a) || "no windows"}`)].join("\n") : "ANTHROPIC not detected (see /anthropic-usage)",
+      ...data.anthropic.accounts.map(a => `${a.label}: ${a.state}; ${windows(a) || "no windows"}${a.expired ? "; login expired" : ""}`)].join("\n") : "ANTHROPIC not detected (see /anthropic-usage)",
     data.copilot ? [freshnessLine("COPILOT", data.copilot), `source:${data.copilot.source ?? "n/a"}; plan:${data.copilot.plan ?? "n/a"}`,
       ...data.copilot.accounts.map(a => `${a.label}: ${a.state}; ${a.windows.map(w => w.unavailable ? `${w.name} n/a` : `${w.name} ${Math.round(w.percent ?? 0)}%${w.entitlement !== undefined && w.remaining !== undefined ? ` (${Math.round(w.entitlement - w.remaining)}/${Math.round(w.entitlement)} used)` : ""}${w.resetsAt ? ` resets ${new Date(w.resetsAt).toISOString()} (in ${formatRelative(w.resetsAt - now)})` : ""}`).join("; ") || "no windows"}`)].join("\n") : "COPILOT not detected (see /copilot-usage)",
     google ? [freshnessLine("GOOGLE", google), ...google.accounts.map(a => `${a.label}: ${a.state === "unknown" ? "unknown" : windows(a)}`)].join("\n") : "GOOGLE not detected",

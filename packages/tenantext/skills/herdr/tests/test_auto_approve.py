@@ -81,7 +81,8 @@ class AutoApprove(unittest.TestCase):
                 mock.patch.object(auto_approve, "core_screen", lambda address, lines=60, **k: pane.text), \
                 mock.patch.object(auto_approve, "hc", pane.hc), \
                 mock.patch.object(watch, "status_reader",
-                                  lambda p, found=None: (lambda: pane.status, lambda: pane.text, "core")), \
+                                  lambda p, found=None: (lambda: {"agent_status": pane.status, "agent": "agy"},
+                                                         lambda: pane.text, "core")), \
                 mock.patch.object(sys, "argv", ["watch.py", "--pane", PANE, "--file", self.result, "--timeout", "5",
                                                 "--blocked"]), \
                 contextlib.redirect_stdout(out):

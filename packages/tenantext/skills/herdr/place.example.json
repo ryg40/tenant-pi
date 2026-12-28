@@ -1,0 +1,27 @@
+{
+  "comment": "Copy to <XDG_CONFIG_HOME or ~/.config>/herdr-skill/place.json on the machine that runs herdr-place. The list is in the order of the proposal. `herdr-place --help` explains each key. A new machine joins by a new entry: `on` is its name in `hc machine ls`.",
+  "machines": [
+    {
+      "name": "workstation",
+      "reserve_gb": 4,
+      "pane_limit_gb": 18,
+      "disk_gb": 30,
+      "clones": ["~/git"]
+    },
+    {
+      "name": "server",
+      "on": "server",
+      "reserve_gb": 16,
+      "disk_gb": 30,
+      "clones": ["/srv/git"],
+      "free_check": {
+        "command": ["python3", "/srv/tools/model-tests.py", "queue", "list"],
+        "free": "0 items"
+      },
+      "host_memory": {
+        "file": "/srv/status/memory.json",
+        "reserve_gib": 16
+      }
+    }
+  ]
+}

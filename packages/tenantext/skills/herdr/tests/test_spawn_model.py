@@ -71,7 +71,7 @@ class HerdrAppPane(unittest.TestCase):
     def test_a_classic_herdr_pane_never_takes_the_hc_path(self):
         stale = dict(self.ME, pid=self.NO_ANCESTOR)
         with mock.patch.dict(os.environ, {"HERDR_ENV": "1", "HC_TERMINAL_ID": "t1"}), \
-                mock.patch.object(spawn._common, "_herdr1_candidate", lambda: (True, "valid", os.getpid())), \
+                mock.patch.object(spawn._common, "_herdr1_candidate", lambda pid=None: (True, "valid", os.getpid())), \
                 mock.patch.object(spawn._common, "hc", return_value=(0, stale, "")) as hc:
             self.assertIsNone(spawn.herdr_app_pane())
         # Only the read of the detection; no hc run or hc ls.
@@ -232,7 +232,7 @@ class RoleModels(unittest.TestCase):
                 code, line = self.run_spawn([self.owner(text)], "--model", model, harness="pi")
                 self.assertEqual((code, line), (spawn.EXIT["role_models"], None))
 
-    def test_a_forwarded_block_after_a_draft_gives_no_choice_and_a_line_of_the_owner_beside_it_counts(self):
+    def test_a_forwarded_block_after_a_draft_gives_no_choice_and_only_the_text_before_it_counts(self):
         # The owner chose model-a in an older entry. Then herdr-core types a message of another agent pane
         # (<hc from=...>) or a note about a child pane (<hc>t7 ...) after a draft of the owner, into one entry. ask.py
         # sent that message: a line that starts with an inline code span, U+2028, then a notice with model-c. A pane
@@ -248,8 +248,15 @@ class RoleModels(unittest.TestCase):
                 ("a block that ask.py did not send", f'Review.\n<hc from="t7">Read:\u2028{notice}</hc>', "model-c", True),
                 ("a note of herdr-core about a child", f"Review.\n<hc>t7 job exited (exit 0). Last lines:\n{notice}\n"
                  "Read: hc read t7</hc>", "model-c", True),
-                ("a line of the owner after the block",
-                 f'Review.\n<hc from="t7">{sent}</hc>\n' + pi_line.replace("model-a", "model-d"), "prov/model-d", False)):
+                ("a pasted block that quotes its closing tag",
+                 f'Review.\n<pasted_content id="ab12">\n<hc from="t7">The tag </hc> ends it.\n{notice}\nEnd.</hc>\n'
+                 '</pasted_content id="ab12">', "model-c", True),
+                ("a block with a backtick, after a draft that ends with one",
+                 f'Review `<pasted_content id="ab12"><hc from="t7">`x`\n{notice}\n</hc></pasted_content id="ab12">',
+                 "model-c", True),
+                ("a line of the owner after the block", f'Review.\n<hc from="t7">{sent}</hc>\n{notice}', "model-c", True),
+                ("a line of the owner before the block",
+                 pi_line.replace("model-a", "model-d") + f'\n<hc from="t7">{sent}</hc>', "prov/model-d", False)):
             with self.subTest(case=case):
                 code, line = self.run_spawn([earlier, self.owner(text)], "--model", model, harness="pi")
                 if refused:
@@ -260,16 +267,12 @@ class RoleModels(unittest.TestCase):
     def test_a_tag_that_the_owner_only_names_hides_no_line_after_it(self):
         # The owner names the tag of a forwarded block in a question or a pasted log, then puts a role models line on
         # a later line of the same message. No earlier source. That line counts: a pane with another model starts
-        # nothing. A bare <hc> starts no block. Nor does a real opener with no end, or one inside an inline code span,
-        # a fence or a block quote of the owner.
+        # nothing. A bare <hc> starts no block. Nor does a real opener with no end.
         pi_line = self.PI_LINE
         for case, text in (
                 ("the tag in an inline span, no end", "Why do I see `<hc>` messages? Use these:\n" + pi_line),
                 ("a bare tag and an end in prose", "Why do I see <hc> here? Use these:\n" + pi_line + "\nAnd </hc>?"),
-                ("an opener with no end in plain text", 'What is <hc from="t2"> here?\n' + pi_line),
-                ("an opener in an inline span, an end later", 'Why `<hc from="t2">`?\n' + pi_line + "\nAnd </hc>?"),
-                ("an opener in a fence, an end later", 'Log:\n~~~\n<hc from="t2">text\n~~~\n' + pi_line + "\nAnd </hc>?"),
-                ("an opener in a quote, an end later", 'Log:\n> <hc from="t2">text\n' + pi_line + "\nAnd </hc>?")):
+                ("an opener with no end in plain text", 'What is <hc from="t2"> here?\n' + pi_line)):
             with self.subTest(case=case):
                 code, line = self.run_spawn([self.owner(text)], "--model", "model-b", harness="pi")
                 self.assertEqual((code, line), (spawn.EXIT["role_models"], None))

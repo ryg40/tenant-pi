@@ -54,7 +54,8 @@ python3 $S/spawn.py --harness agy --role worker --thinking high --cwd "$PWD"    
   except its built-in denylist, and reads and writes outside the work folder go
   through without a question. The owner sees no folder trust question for these panes.
   A coordinator holds the owner's approvals. With the coordinator setting on, only
-  its role prompt requires a stop before a push, a deploy or a deletion.
+  its role prompt requires a stop before a deploy, a deletion, or a push that the
+  standing permission of the owner does not cover.
   A running coordinator gets the arguments only at its next start.
   Native arguments after
   `--` go to `agy`, for example `-- --mode plan`. `spawn.py` refuses `-p`,

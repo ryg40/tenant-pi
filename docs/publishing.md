@@ -75,6 +75,8 @@ One or more lines of the full edition only.
 - `python3 scripts/check.py --stamp-status` exits 0 for a matching stamp on a clean tree, or 1 otherwise. A match also needs the same check-set version, Python version and client details.
 - The stamp records offline evidence, not live-service qualification or approval to publish.
 
+A [check on another machine](guides/remote-check.md) writes a remote stamp in the folder `check-stamps/remote`. `--stamp-status` names it, but it is no local stamp and the publisher does not accept it.
+
 The publisher reads a matching stamp and prints its record. Otherwise, it runs the full check set and requires `check: passed`.
 Run the full check set once per clean tree and client.
 Build with `--no-push`, inspect the snapshot, then run the publisher once to push after approval.

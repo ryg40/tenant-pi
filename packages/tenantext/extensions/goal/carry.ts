@@ -288,6 +288,12 @@ export function agyWord(text: string, path: string): { word: Word; at: string } 
   return word && word !== "own" ? { word, at: String(last.created_at ?? "") } : undefined;
 }
 
+/** The context of an agy conversation in tokens: the input side of its last model reply (transcript_tokens of role_set.py). */
+export function agyTokens(text: string): number | undefined {
+  const last = rows(text, line => line.includes('"PLANNER_RESPONSE"')).filter(row => row.type === "PLANNER_RESPONSE" && row.status === "DONE").at(-1);
+  return Number.isFinite(last?.input_tokens) ? last!.input_tokens + (last!.cache_read_tokens ?? 0) : undefined;
+}
+
 /** The turn facts of agy from its transcript (text and path) and the Stop input. */
 export function agyTurn(text: string, path: string, input: AgyStop, goal: Goal): Turn {
   const head = blockedHead(goal);

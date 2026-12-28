@@ -16,7 +16,8 @@ On herdr-core (a pane of the Herdr app) the target is a local, live terminal (a 
 The prompt goes out one time. For agy, follow the matching transcript turn. Other agents use `hc send --wait`.
 A message to the caller ends that wait early; ask.py then waits with `hc wait`, never with a second send.
 
-Exit codes: 0 reply printed | 2 usage or bad target | 3 target is working, nothing sent
+Each run ends with an exit code and a line `next: ...` before the reply or the screen (exit 1 and 2: on standard error).
+The texts are in contract.json. Exit codes: 0 reply printed | 2 usage or bad target | 3 target is working, nothing sent
             4 target is blocked on a question or approval | 5 no turn started or no handoff proof
             6 the reply is an API error and the transcript holds no other reply
             124 timed out while the target still works (do not resend)
@@ -34,21 +35,23 @@ import re
 import stat
 import sys
 import time
+import traceback
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from _common import (AGY_NOTE, CONTRACT, DISK_NOTE, PI_AGENTS, agent_info, agy_texts, assistant_texts, begin_watch,  # noqa: E402
+from _common import (AGY_NOTE, CONTRACT, DISK_NOTE, PI_AGENTS, agent_info, agy_texts, begin_watch,  # noqa: E402
                      AGY_REQUEST, CORE_APP_HARNESS, _agy_final, _message_text, core_record, pi_launch_file,
                      claude_core_session, claude_session_id, clip, find_agy_transcript, core_error_kind, core_get,
-                     core_info, core_screen, ensure_layout, error_code, exit_codes,
-                     find_pi_session, hc, herdr, herdr_app_pane, line_count, pi_disk_session, pi_turn_done,
+                     core_info, core_screen_shown, ensure_layout, error_code, exit_codes,
+                     find_pi_session, hc, herdr, herdr_app_pane, line_count, panel_in, panel_open, pi_disk_session, pi_turn_done, reply_texts,
                      handoff_refusal, read_record, refuse_handoff, require_backend, require_handoff_ready,
                      require_herdr_env, save_pi_session, say_name, saved_pi_session, screen_tail,
-                     session_file, LedgerError, ledger_update, task_session_id)
+                     session_file, LedgerError, ledger_update, task_session_id, transcript_rows, with_agent_pid)
 from role_models_text import ACCOUNTS, quote_notice_lines  # noqa: E402
 
 EXIT = exit_codes("ask")
 NO_NEW_REPLY_LINE = CONTRACT["ask"]["no_new_reply_line"]
 NO_TRANSCRIPT_LINE = CONTRACT["ask"]["no_transcript_line"]
+UNREADABLE_LINE = CONTRACT["ask"]["unreadable_transcript_line"]
 API_ERROR_NOTE = CONTRACT["ask"]["api_error_note"]
 NO_BLOCK_NOTE = CONTRACT["ask"]["no_block_note"]
 # The first word of the line before the screen on exit 3 or 4, and of the line before a handoff refusal (exit 2):
@@ -56,7 +59,7 @@ NO_BLOCK_NOTE = CONTRACT["ask"]["no_block_note"]
 # question or an approval.
 NOT_SENT = CONTRACT["ask"]["not_sent_line_prefix"]
 BLOCKED = CONTRACT["ask"]["blocked_line_prefix"]
-# The next step after BLOCKED where the auto-approval applies. ask.py itself answers no card.
+# One more line after BLOCKED where the auto-approval applies. ask.py itself answers no card.
 AUTO_NOTE = ("In a space with auto-approval on, the watcher answers agy permission cards: wait with watch.py --blocked "
              "(or herdr-watch in Pi); ask.py answers none.")
 # After agent_prompt_stalled, a turn can still start late, for example on the first turn of a new pane.
@@ -70,9 +73,21 @@ PI_FILE_POLL = 2
 QUIET_SECONDS = 5
 
 
+SENT = False  # True from the first send call on: the prompt can be delivered, also after a fault of this script
+WAIT_FLAGS = ""  # The --timeout and --max-chars of this call, for the wait command that a next step names
+
+
+def next_step(name, case="", pane="", file=None):
+    """Print the next step for an exit. The text is `next`, or `next_<case>`, of that exit in contract.json."""
+    text = CONTRACT["ask"]["exit"][name]["next" + (f"_{case}" if case else "")]
+    print("next: " + text.replace("{pane}", pane + WAIT_FLAGS), file=file or sys.stdout)
+
+
 def parse(argv):
     opts = {"timeout": 600, "max_chars": 8000, "text": None, "file": None, "wait_only": False, "task": None,
             "space": None}
+    global WAIT_FLAGS
+    WAIT_FLAGS = ""
     pos = []
     i = 0
     while i < len(argv):
@@ -93,6 +108,8 @@ def parse(argv):
         sys.exit(__doc__)
     opts["timeout"] = int(opts["timeout"])
     opts["max_chars"] = int(opts["max_chars"])
+    WAIT_FLAGS = "".join(f" {flag} {opts[key]}" for flag, key in (("--timeout", "timeout"), ("--max-chars", "max_chars"))
+                         if flag in argv)
     return pos[0], opts
 
 
@@ -104,42 +121,91 @@ def is_api_error(text):
     return text.lstrip().startswith(API_ERROR_STARTS)
 
 
-def transcript_fallback(path, offset):
-    """Return (text, older) for the last assistant message that is no API error line, or None.
-
-    A message written after the prompt (transcript line `offset` and later) comes first.
-    `older` is True when only a message from before the prompt exists.
-    """
-    new = assistant_texts(path, offset)
-    for text in reversed(new):
-        if not is_api_error(text):
-            return text, False
-    everything = assistant_texts(path)
-    for text in reversed(everything[:len(everything) - len(new)]):
-        if not is_api_error(text):
-            return text, True
+def last_prompt_line(rows):
+    """The line (0-based) of the last entry that can start a turn, or None: a message of the user that is no tool
+    result, or a `custom_message` of Pi."""
+    for n in range(len(rows) - 1, -1, -1):
+        d = rows[n]
+        if not d or d.get("isSidechain"):
+            continue
+        msg = d.get("message")
+        content = msg.get("content") if isinstance(msg, dict) and msg.get("role") == "user" else None
+        if d.get("type") == "custom_message" or (content and (isinstance(content, str) or any(
+                not isinstance(part, dict) or part.get("type") != "tool_result" for part in content))):
+            return n
     return None
 
 
-def compacted(path, start_line=0):
+def lines_before(path):
+    """The lines of the transcript before a send. Without them an old reply can pass as the new one: no send then."""
+    lines = line_count(path) if path else 0
+    if lines is None:
+        print(f"{NOT_SENT} the transcript {path} cannot be read, so a new reply could not be told from an old one.")
+        sys.exit(EXIT["error"])
+    return lines
+
+
+def read_transcript(path, deadline):
+    """transcript_rows(), again after a read error for up to PI_FILE_SECONDS inside the deadline. None: still an error."""
+    end = min(deadline, time.time() + PI_FILE_SECONDS)
+    while True:
+        rows = transcript_rows(path)
+        if rows is not None or time.time() >= end:
+            return rows
+        time.sleep(1)
+
+
+def seen_before(info, path):
+    """What a wait-only run sees at its start (give_reply): (the transcript, the lines in it or None: not readable)."""
+    path = path or (saved_pi_session(info) if info.get("agent") in PI_AGENTS else None)
+    return path, line_count(path) if path else 0
+
+
+def give_reply(pane_id, path, offset, rows, max_chars, wait_seen=None):
+    """Print the last reply in `rows` with its next step. Exit 6 when the rows hold only API errors.
+
+    `rows` is the one read of the transcript `path` that ended the wait: the printed text and the proof that it is the
+    new reply are the same line of it. A line that came later counts for neither.
+    `wait_seen` is None after a send of this run: `offset` then separates the turn from the older text. A wait-only
+    run gives (transcript at its start, line count then). It sent nothing, so its text answers the last prompt only when
+    the agent wrote it after that prompt and during this run: a prompt that never reached the transcript leaves an old
+    reply as the last one, also when the pane works.
+    """
+    texts = reply_texts(rows)
+    line, reply = texts[-1]
+    error = reply if is_api_error(reply) else None
+    if error:
+        line, reply = next(((n, text) for n, text in reversed(texts) if not is_api_error(text)), (None, error))
+        if line is None:
+            print("API ERROR: the reply is an API error and the transcript holds no other reply.")
+            next_step("api_error")
+            print_reply(pane_id, reply, max_chars)
+            sys.exit(EXIT["api_error"])
+    proven = True
+    if wait_seen is not None:
+        seen_path, seen_lines = wait_seen
+        prompt_line = last_prompt_line(rows)
+        offset = 0 if prompt_line is None else prompt_line + 1
+        proven = (prompt_line is not None and path == seen_path and seen_lines is not None
+                  and line >= max(offset, seen_lines))
+    if error:
+        older = line < offset
+        next_step("reply", "earlier" if older else "api_error" if proven else "unknown")
+        print(f"{API_ERROR_NOTE} ({clip_line(error)}); "
+              "text below is the last assistant message of the transcript"
+              + ("; from before this prompt" if older else ""))
+    else:
+        next_step("reply", "" if proven else "unknown")
+    print_reply(pane_id, reply, max_chars)
+
+
+def compacted(rows, start_line=0):
     """True when the transcript has a compaction after line `start_line` (0-based).
 
     Pi writes an entry of type `compaction`. Claude Code writes a `system` entry of subtype `compact_boundary`.
     """
-    try:
-        with open(path, encoding="utf-8", errors="replace") as f:
-            for n, line in enumerate(f):
-                if n < start_line or "compact" not in line:
-                    continue
-                try:
-                    d = json.loads(line)
-                except json.JSONDecodeError:
-                    continue
-                if d.get("type") == "compaction" or (d.get("type") == "system" and d.get("subtype") == "compact_boundary"):
-                    return True
-    except OSError:
-        pass
-    return False
+    return any(d and (d.get("type") == "compaction" or (d.get("type") == "system" and d.get("subtype") == "compact_boundary"))
+               for d in rows[start_line:])
 
 
 def turn_started(target, info, path, offset):
@@ -148,7 +214,7 @@ def turn_started(target, info, path, offset):
     if now.get("agent_status") in ("working", "blocked"):
         return True
     new_path = session_file(now) or path
-    return bool(new_path) and line_count(new_path) > (offset if new_path == path else 0)
+    return bool(new_path) and (line_count(new_path) or 0) > (offset if new_path == path else 0)
 
 
 def wait_for_turn(target, info, path, offset, deadline, find=None):
@@ -170,10 +236,10 @@ def wait_for_turn(target, info, path, offset, deadline, find=None):
 
 
 def follow_pi_file(path, start, deadline, current):
-    """Follow a Pi session file until its turn ends. Return (state, reply).
+    """Follow a Pi session file until its turn ends. Return (state, rows of the file).
 
     The turn works while the last entry after line `start` is no final reply (pi_turn_done) or the file grows.
-    State "done" gives the final reply. Before it accepts the end, and at the deadline, `current()` checks that
+    State "done" gives the rows that end with the final reply. Before it accepts the end, and at the deadline, `current()` checks that
     the file is still the session of the pane: else state "gone". State "working" means the deadline passed.
     """
     seen, since = None, time.time()
@@ -183,20 +249,22 @@ def follow_pi_file(path, start, deadline, current):
             sig = (st.st_size, st.st_mtime_ns)
         except OSError:
             sig = None
-        reply = ""
+        rows = []
         if sig != seen:
             seen, since = sig, time.time()
         elif time.time() - since >= QUIET_SECONDS:
-            reply = pi_turn_done(path, start)
-        if reply or time.time() >= deadline:
+            rows = transcript_rows(path) or []  # after a read error: read again
+        done = pi_turn_done(rows, start)
+        if done or time.time() >= deadline:
             if not current():
-                return "gone", None
-            return ("done", reply) if reply else ("working", None)
+                return "gone", []
+            return ("done", rows) if done else ("working", [])
         time.sleep(1)
 
 
 def settle(target, info, path, offset, deadline, locate=None):
-    """Wait until the pane settles or the deadline passes. Return (agent info, transcript, start line, new texts).
+    """Wait until the pane settles or the deadline passes. Return (agent info, transcript, start line, transcript rows).
+    The rows are None when the transcript cannot be read (read_transcript).
 
     `locate(info)` finds the transcript on disk when Herdr gives no path; it returns (path, start line) or None.
     Pi auto-compaction sets done in the middle of a turn. A done or idle status with no new assistant text
@@ -215,11 +283,12 @@ def settle(target, info, path, offset, deadline, locate=None):
         start = offset if new_path == path else 0
         if not new_path and locate:
             new_path, start = locate(now) or (None, 0)
-        texts = assistant_texts(new_path, start) if new_path else []
-        compacting = status in ("done", "idle") and not texts and bool(new_path) and compacted(new_path, start)
+        rows = read_transcript(new_path, deadline) if new_path else []
+        compacting = (status in ("done", "idle") and rows is not None and not reply_texts(rows, start)
+                      and compacted(rows, start))
         if time.time() < deadline and (status == "working" or compacting):
             continue
-        return now, new_path, start, texts
+        return now, new_path, start, rows
 
 
 def clip_line(text, max_chars=200):
@@ -277,12 +346,21 @@ def task_receipt(opts, state, turn, session=None):
 
 def send(target, info, prompt, timeout, start):
     """Send the prompt one time. Return the error code of Herdr, or None. Exit when the prompt was not sent."""
+    global SENT
+    if info.get("agent") == "claude" and panel_in(screen_tail(target)):
+        report(dict(info, agent_status="blocked"), time.time() - start, "")
+        print(f"{NOT_SENT} a panel of Claude Code is open in the target; nothing was typed.")
+        next_step("blocked")
+        print(clip(screen_tail(target, 40), 3000))
+        sys.exit(EXIT["blocked"])
+    SENT = True
     flags = [] if info.get("agent") in ("agy", "antigravity") else ["--wait", "--timeout", str(timeout * 1000)]
     code, data, raw = herdr("agent", "prompt", info["pane_id"], prompt, *flags, timeout=timeout + 30)
     err = error_code(data) or ("timeout" if code == 124 else None if code == 0 else "error")
     if err == "agent_blocked":
         report(agent_info(target) or info, time.time() - start, "")
-        print(f"{NOT_SENT} the target became blocked. Show the screen to the user.")
+        print(f"{NOT_SENT} the target became blocked.")
+        next_step("blocked")
         print(clip(screen_tail(target, 40), 3000))
         sys.exit(EXIT["blocked"])
     if err and err not in ("timeout", "agent_prompt_stalled"):
@@ -338,20 +416,23 @@ def core_gone(info, elapsed):
 
 def core_timeout(info, elapsed):
     report(info, elapsed, "")
-    print("TIMED OUT: the prompt was delivered and the target still works. Do not send the prompt again.")
-    print(f"Wait more with `ask.py {info['pane_id']} --wait-only`, then run last-reply.py {info['pane_id']}.")
+    print("TIMED OUT: the target still works.")
+    next_step("timeout", pane=info["pane_id"])
     sys.exit(EXIT["timeout"])
 
 
-def core_blocked(info, elapsed, sent):
+def core_blocked(info, elapsed, sent, panel=False):
     report(dict(info, agent_status="blocked"), elapsed, "")
-    if sent:
-        print(f"{BLOCKED} the target stopped on a question or an approval. Show this to the user; do not answer it yourself.")
+    if panel:
+        print(f"{NOT_SENT} a panel of Claude Code is open in the target; nothing was typed.")
+    elif sent:
+        print(f"{BLOCKED} the target stopped on a question or an approval.")
         print(AUTO_NOTE)
     else:
-        print(f"{NOT_SENT} the target waits on a question or an approval. Show this to the user; do not answer it yourself.")
+        print(f"{NOT_SENT} the target waits on a question or an approval.")
+    next_step("blocked")
     print("--- screen tail ---")
-    print(clip(core_screen(info["pane_id"], 40), 3000))
+    print(clip(core_screen_shown(info["pane_id"], 40), 3000))
     sys.exit(EXIT["blocked"])
 
 
@@ -363,7 +444,11 @@ def core_send(info, prompt, deadline, start, wait=True):
     The wait object is None when the send started no turn. Exit when nothing was typed (3 or 4) or when the
     delivery is not known (2).
     """
+    global SENT
     address = info["pane_id"]
+    if info.get("agent") == "claude" and panel_open(address):
+        core_blocked(info, time.time() - start, sent=False, panel=True)
+    SENT = True
     remaining = max(1, int(deadline - time.time()))
     args = ["send", "--json"]
     if info.get("agent") != "agy" and wait:
@@ -379,8 +464,8 @@ def core_send(info, prompt, deadline, start, wait=True):
         if code == 9 or now.get("agent_status") == "blocked" or "block" in (kind or ""):
             core_blocked(now, time.time() - start, sent=False)
         report(now, time.time() - start, "")
-        print(f"{NOT_SENT} the status of the target changed before the send; nothing was typed. Wait with "
-              f"`ask.py {address} --wait-only`, then send the prompt again, or ask the user.")
+        print(f"{NOT_SENT} the status of the target changed before the send; nothing was typed.")
+        next_step("busy", pane=address)
         sys.exit(EXIT["busy"])
     if (code in (5, 124) or kind == "timeout" or (info.get("agent") == "agy" and code != 127
                                                    and (code or kind or not isinstance(data, dict)))):
@@ -422,9 +507,10 @@ def core_late_start(info, turn0, deadline, start):
 
 def core_no_turn(info, elapsed, why):
     report(info, elapsed, "")
-    print(f"NO TURN STARTED: {why}. The prompt is not sent again. Read the screen before any other input.")
+    print(f"NO TURN STARTED: {why}.")
+    next_step("no_turn")
     print("--- screen tail ---")
-    print(clip(core_screen(info["pane_id"], 60), 4000))
+    print(clip(core_screen_shown(info["pane_id"], 60), 4000))
     sys.exit(EXIT["no_turn"])
 
 
@@ -534,12 +620,14 @@ def observe_agy(info, prompt, start, deadline, current, screen, max_chars, *, co
             report(now, elapsed, "")
             print(f"{BLOCKED} the target stopped on a question or an approval.")
             print(AUTO_NOTE)
+            next_step("blocked")
             print("--- screen tail ---\n" + clip(screen(), 3000))
             sys.exit(EXIT["blocked"])
         if replies and status != "working":
             report(now, elapsed, f"transcript={hit[0]}")
             print(f"{AGY_NOTE}{hit[0]}")
             reply = replies[-1]
+            next_step("api_error" if is_api_error(reply) else "reply")
             print_reply(now["pane_id"], reply, max_chars)
             if is_api_error(reply):
                 sys.exit(EXIT["api_error"])
@@ -549,6 +637,7 @@ def observe_agy(info, prompt, start, deadline, current, screen, max_chars, *, co
                 core_timeout(now, elapsed)
             report(now, elapsed, "")
             print(NO_TRANSCRIPT_LINE)
+            next_step(*(("reply", "no_transcript") if confirmed else ("no_turn",)))
             print("--- screen tail ---\n" + clip(screen(), 4000))
             sys.exit(EXIT["reply"] if confirmed else EXIT["no_turn"])
         time.sleep(PI_FILE_POLL)
@@ -564,8 +653,8 @@ def ask_core(found, target, opts):
     status = info.get("agent_status")
     if prompt is not None and status == "working":
         report(info, 0, "")
-        print(f"{NOT_SENT} the target works on another turn. Wait with `ask.py {address} --wait-only`, "
-              "or ask the user before you interrupt it.")
+        print(f"{NOT_SENT} the target works on another turn.")
+        next_step("busy", pane=address)
         sys.exit(EXIT["busy"])
     if prompt is not None and status == "blocked":
         core_blocked(info, 0, sent=False)
@@ -576,7 +665,8 @@ def ask_core(found, target, opts):
         begin_watch(address, say_name(info.get("name"), labels.get("where") if isinstance(labels, dict) else None)
                     or info.get("name"), opts["timeout"], watcher=mine)
     path = session_file(info)  # Claude Code: the transcript before the send; Pi has no path before it
-    offset = line_count(path) if path and prompt is not None else 0
+    offset = lines_before(path) if prompt is not None else 0
+    wait_seen = seen_before(info, path) if prompt is None else None
     start = time.time()
     deadline = start + opts["timeout"]
     turn0 = terminal.get("turn")
@@ -590,7 +680,7 @@ def ask_core(found, target, opts):
                      sent_turn if isinstance(sent_turn, int) else turn0, task_session_id(terminal))
         if info.get("agent") == "agy":
             return observe_agy(info, prompt, start, deadline, lambda: core_now(address, info),
-                               lambda: core_screen(address, 60), opts["max_chars"], confirmed=wait is not None)
+                               lambda: core_screen_shown(address, 60), opts["max_chars"], confirmed=wait is not None)
         turn0 = sent_turn if isinstance(sent_turn, int) else turn0
         if wait is None:
             core_late_start(info, turn0, deadline, start)
@@ -613,11 +703,15 @@ def ask_core(found, target, opts):
             core_timeout(now, time.time() - start)
         time.sleep(1)  # let the transcript flush
         new_path, new_offset, from_disk = core_transcript(now, prompt, start, path, offset, deadline)
-        texts = assistant_texts(new_path, new_offset) if new_path else []
+        rows = read_transcript(new_path, deadline) if new_path else []
+        if rows is None:
+            texts = []
+            break
+        texts = reply_texts(rows, new_offset)
         if prompt is not None and not texts:
             moved = any(isinstance(t, int) and isinstance(turn0, int) and t > turn0
                         for t in ((wait or {}).get("turn"), now.get("turn")))
-            grew = bool(new_path) and (new_path != path or line_count(new_path) > offset)
+            grew = bool(new_path) and (new_path != path or len(rows) > offset)
             if not moved and not grew:
                 # No status change and no new transcript line: a turn can still start late. Never resend.
                 end = min(deadline, time.time() + STALL_SECONDS)
@@ -639,7 +733,7 @@ def ask_core(found, target, opts):
                 if last.get("agent_status") == "working":
                     core_timeout(last, time.time() - start)
         if (not texts and new_path and now.get("agent_status") in ("done", "idle")
-                and compacted(new_path, new_offset) and time.time() < deadline):
+                and compacted(rows, new_offset) and time.time() < deadline):
             time.sleep(2)  # a compaction set done in the middle of the turn: wait again
             wait = None
             continue
@@ -648,32 +742,22 @@ def ask_core(found, target, opts):
 
     if not texts:
         report(now, elapsed, "")
-        if not new_path:
+        if rows is None:
+            print(f"{UNREADABLE_LINE}: {new_path}")
+        elif not new_path:
             print(f"{NO_TRANSCRIPT_LINE} (on herdr-core: no Claude Code sessions file for the process of the "
-                  "terminal, or no single Pi session file or agy transcript that holds the prompt). "
-                  "The screen tail follows.")
+                  "terminal, or no single Pi session file or agy transcript that holds the prompt).")
         else:
-            print(f"{NO_NEW_REPLY_LINE}. The screen tail follows.")
+            print(f"{NO_NEW_REPLY_LINE}.")
+        next_step("reply", "no_transcript" if rows is None or not new_path else "no_new_reply")
         print("--- screen tail ---")
-        print(clip(core_screen(address, 60), 4000))
+        print(clip(core_screen_shown(address, 60), 4000))
         sys.exit(EXIT["reply"])
 
     report(now, elapsed, f"transcript={new_path}")
     if from_disk:
         print(f"{DISK_NOTE}{new_path}")
-    reply = texts[-1]
-    if is_api_error(reply):
-        fallback = transcript_fallback(new_path, new_offset)
-        if fallback is None:
-            print("API ERROR: the reply is an API error and the transcript holds no other reply. "
-                  "Read the commit of the agent, or send the prompt again in a new pane.")
-            print_reply(address, reply, opts["max_chars"])
-            sys.exit(EXIT["api_error"])
-        print(f"{API_ERROR_NOTE} ({clip_line(reply)}); "
-              "text below is the last assistant message of the transcript"
-              + ("; from before this prompt" if fallback[1] else ""))
-        reply = fallback[0]
-    print_reply(address, reply, opts["max_chars"])
+    give_reply(address, new_path, new_offset, rows, opts["max_chars"], wait_seen)
 
 
 # Coordinator handoff: a send result, a status change and the last visible reply are not receipts.
@@ -711,6 +795,9 @@ def handoff_receiver(found, pane, harness, sid, pinned_path=None):
         space = found["space"]
     else:
         target = agent_info(pane, timeout=20)
+        if not target:
+            raise ValueError
+        target = with_agent_pid(target)
         space = os.environ["HERDR_WORKSPACE_ID"]
     return receiver_identity(core, target, owner, space, pane, harness, sid, pinned_path)
 
@@ -736,6 +823,8 @@ def receiver_identity(core, target, owner, space, pane, harness, sid, pinned_pat
         app, state = target["agent"], target["agent_status"]
         generation = None
         session = target.get("agent_session") or {}
+        if not target["start"]:
+            raise ValueError
     pid = target["pid"]
     if not pid or CORE_APP_HARNESS.get(app, app) != harness:
         raise ValueError
@@ -748,7 +837,7 @@ def receiver_identity(core, target, owner, space, pane, harness, sid, pinned_pat
             path = pi_launch_file(record["cwd"], sid)
     elif harness == "agy":
         from role_set import agy_transcript
-        path = agy_transcript(target if core else dict(pid=pid, foreground={"pid": pid}))
+        path = agy_transcript(target) if core else agy_transcript(dict(pid=pid), verified=True)
         if not path:  # agy has already completed its role turn.
             raise FileNotFoundError
         sid = path
@@ -772,6 +861,8 @@ def receiver_identity(core, target, owner, space, pane, harness, sid, pinned_pat
         raise ValueError
     identity = dict(pane=pane, owner=owner, name=record["name"], created=record["created_at_epoch"],
                     generation=generation, pid=pid, app=app, sid=sid)
+    if not core:
+        identity["start"] = target["start"]  # Herdr 1 has no generation: this tells a reused PID from the process.
     return identity, state, path
 
 
@@ -910,7 +1001,7 @@ def empty_input(pane):
     from role_set import input_area
     code, data, _ = hc("read", pane, "--json", timeout=20)
     return (code == 0 and isinstance(data, dict) and data.get("complete") is True and isinstance(data.get("text"), str)
-            and input_area(data["text"]) == ("❯", False))
+            and not panel_in(data["text"]) and input_area(data["text"]) == ("❯", False))
 
 
 def core_turn(pane):
@@ -922,6 +1013,9 @@ def core_turn(pane):
 
 # The refusals of `hc send` before it types a byte, with their exit code.
 SEND_REFUSALS = {"blocked": 9, "status_mismatch": 10, "draft_held": 12}
+
+
+PANEL_STAYS = "not sent: a panel of Claude Code is open in the receiver"
 
 
 def handoff_turn(data, offset, harness, prompt, sender, work, sid):
@@ -1058,10 +1152,13 @@ def ask_handoff(found, pane, opts):
     else:
         require_handoff_ready(found, "ask")
     path = pin[0] if work else None
+    typed = core or not work or again  # Only Herdr 1 needs the word that no work text went out: the driver takes it back.
     start = time.monotonic()
     deadline = start + opts["timeout"]
 
     def finish(reason, receipt=None, code=EXIT["no_turn"]):
+        if not typed:
+            reason = f"{CONTRACT['ask']['exit']['no_turn']['handoff_not_typed']}: {reason}"
         print(json.dumps([pane, request[1], reason, receipt, path]))
         sys.exit(code)
 
@@ -1083,7 +1180,23 @@ def ask_handoff(found, pane, opts):
                 finish("incomplete transcript")
             time.sleep(min(PI_FILE_POLL, remaining))
 
+    def panel():
+        return harness == "claude" and (panel_open(pane) if core else panel_in(screen_tail(pane)))
+
     try:
+        # Only the first send of the work prompt waits for the end of an open panel: the acceptance pins its receiver, and
+        # the checks below compare it after the wait. Each other send refuses below. Herdr 1 has no turn count: no wait.
+        waited = False
+        if work and not again and core and harness == "claude":
+            count = core_turn(pane)
+            while panel():
+                waited = True
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    finish(PANEL_STAYS)
+                time.sleep(min(PI_FILE_POLL, remaining))
+            if waited:
+                start = time.monotonic()  # The stall time counts from here; the deadline of the call stays.
         receiver, state, file, before = stable_snapshot()
         if before and not before.endswith(b"\n"):
             finish("incomplete transcript")
@@ -1093,14 +1206,19 @@ def ask_handoff(found, pane, opts):
         if work:
             offset = pin[1]
             if handoff_turn(before, offset, harness, prompt, sender, work, receiver["sid"])[0]:
+                typed = True
                 finish("work input already present")
         if again and not (core and harness == "claude" and local_only(before, offset, request[1]) and empty_input(pane)):
             finish("the first send is uncertain")  # The proof of the first run must still hold. Nothing was sent.
 
+        if panel():
+            finish(PANEL_STAYS)
         # A lost CLI reply can follow a successful paste. Observe the same request even after a timeout.
         held = unsent = False
         if core:
             turn = core_turn(pane)
+            if waited and (turn is None or turn != count):  # A turn can end before its rows are in the transcript.
+                finish("not sent: the turn count changed or was not readable during the wait for a panel")
             code, result, _ = hc("send", "--json", "--if", state, "--if-app", receiver["app"], "--", pane, prompt,
                                  timeout=opts["timeout"] + 30)
             held = code == 124 or (isinstance(result, dict) and result.get("hold_reason") == "draft")
@@ -1110,6 +1228,7 @@ def ask_handoff(found, pane, opts):
             unsent = (harness == "claude" and work and turn is not None and isinstance(result, dict)
                       and (SEND_REFUSALS.get(kind) == code if kind else code == 0 and result.get("started") is False))
         else:
+            typed = True
             herdr("agent", "prompt", pane, prompt, timeout=opts["timeout"] + 30)
         answered = time.monotonic()
         input_seen = False
@@ -1199,12 +1318,13 @@ def main():
     status = info.get("agent_status") if prompt is not None else None
     if status == "working":
         report(info, 0, "")
-        print(f"{NOT_SENT} the target works on another turn. Wait with "
-              f"`herdr agent wait {info['pane_id']} --timeout 600000`, or ask the user before you interrupt it.")
+        print(f"{NOT_SENT} the target works on another turn.")
+        next_step("busy", pane=info["pane_id"])
         sys.exit(EXIT["busy"])
     if status == "blocked":
         report(info, 0, "")
-        print(f"{NOT_SENT} the target waits on a question or an approval. Show this to the user; do not answer it yourself.")
+        print(f"{NOT_SENT} the target waits on a question or an approval.")
+        next_step("blocked")
         print("--- screen tail ---")
         print(clip(screen_tail(target, 40), 3000))
         sys.exit(EXIT["blocked"])
@@ -1214,7 +1334,8 @@ def main():
                 watcher=os.environ.get("HERDR_PANE_ID"))
     path = session_file(info)
     # A wait-only run reads the whole transcript: its reply is the last one, also from a turn that started earlier.
-    offset = line_count(path) if path and prompt is not None else 0
+    offset = lines_before(path) if prompt is not None else 0
+    wait_seen = seen_before(info, path) if prompt is None else None
     start = time.time()
     deadline = start + opts["timeout"]
     err = None if prompt is None else send(target, info, prompt, opts["timeout"], start)
@@ -1235,7 +1356,7 @@ def main():
     # Without a path from Herdr, a Pi pane's own session file on disk can hold the reply. See pi_disk_session.
     # A stalled turn gets no locator: a file of another pane must not hide the NO TURN STARTED output.
     locate = (lambda now: disk or pi_disk_session(now, prompt, start)) if err is None else None
-    now, new_path, offset, texts = settle(target, info, path, offset, deadline, locate=locate)
+    now, new_path, offset, rows = settle(target, info, path, offset, deadline, locate=locate)
     from_disk = bool(new_path) and not path and not session_file(now)
     if from_disk and prompt is not None:
         save_pi_session(now, new_path)  # a later run without a prompt reads this file
@@ -1249,61 +1370,72 @@ def main():
         def current():
             fresh = agent_info(target)
             return bool(fresh) and fresh.get("pane_id") == pane_id and pi_disk_session(fresh, prompt, start) == found
-        state, reply = follow_pi_file(new_path, offset, deadline, current)
+        state, rows = follow_pi_file(new_path, offset, deadline, current)
         now = agent_info(target) or now
         working_on_disk = state == "working"
-        texts = [reply] if reply else []  # the message that ended the turn is the reply
         if state == "gone":
             new_path, from_disk = None, False  # NO TRANSCRIPT PATH and the screen tail
+    texts = reply_texts(rows or [], offset)
     elapsed = time.time() - start
 
     if status == "working" or working_on_disk:
         report(now, elapsed, f"transcript={new_path}" if working_on_disk else "")
-        print("TIMED OUT: the prompt was delivered and the target still works. Do not send the prompt again.")
-        if working_on_disk:
-            print(f"Wait more with `ask.py {now['pane_id']} --wait-only`; it follows the same session file.")
-        else:
-            print(f"Wait more with `herdr agent wait {now['pane_id']} --timeout 600000`, "
-                  f"then run last-reply.py {now['pane_id']}.")
+        print("TIMED OUT: the target still works.")
+        next_step("timeout", pane=now["pane_id"])
         sys.exit(EXIT["timeout"])
     if status == "blocked":
         report(now, elapsed, "")
-        print(f"{BLOCKED} the target stopped on a question or an approval. Show this to the user; do not answer it yourself.")
+        print(f"{BLOCKED} the target stopped on a question or an approval.")
         print(AUTO_NOTE)
+        next_step("blocked")
         print("--- screen tail ---")
         print(clip(screen_tail(target, 40), 3000))
         sys.exit(EXIT["blocked"])
     if not texts:
         report(now, elapsed, "")
-        if err == "agent_prompt_stalled":
-            print(f"NO TURN STARTED: Herdr wrote the prompt but saw no activity, also after {STALL_SECONDS} seconds more. "
-                  "Read the screen before any other input.")
+        if rows is None:
+            print(f"{UNREADABLE_LINE}: {new_path}")
+            next_step("reply", "no_transcript")
+        elif err == "agent_prompt_stalled":
+            print(f"NO TURN STARTED: Herdr wrote the prompt but saw no activity, also after {STALL_SECONDS} seconds more.")
+            next_step("no_turn")
         elif not new_path:
             # Herdr knows the transcript only from the reporter of the harness; without it, or without the socket, no reply is readable.
-            print(f"{NO_TRANSCRIPT_LINE} (is the Herdr integration for the harness installed, or does the pane run without HERDR_SOCKET_PATH?). The screen tail follows.")
+            print(f"{NO_TRANSCRIPT_LINE}.")
+            next_step("reply", "no_transcript")
         else:
-            print(f"{NO_NEW_REPLY_LINE}. The screen tail follows.")
+            print(f"{NO_NEW_REPLY_LINE}.")
+            next_step("reply", "no_new_reply")
         print("--- screen tail ---")
         print(clip(screen_tail(target, 60), 4000))
-        sys.exit(EXIT["no_turn"] if err == "agent_prompt_stalled" else EXIT["reply"])
+        sys.exit(EXIT["no_turn"] if err == "agent_prompt_stalled" and rows is not None else EXIT["reply"])
 
     report(now, elapsed, f"transcript={new_path}")
     if from_disk:
         print(f"{DISK_NOTE}{new_path}")
-    reply = texts[-1]
-    if is_api_error(reply):
-        fallback = transcript_fallback(new_path, offset)
-        if fallback is None:
-            print("API ERROR: the reply is an API error and the transcript holds no other reply. "
-                  "Read the commit of the agent, or send the prompt again in a new pane.")
-            print_reply(now["pane_id"], reply, opts["max_chars"])
-            sys.exit(EXIT["api_error"])
-        print(f"{API_ERROR_NOTE} ({clip_line(reply)}); "
-              "text below is the last assistant message of the transcript"
-              + ("; from before this prompt" if fallback[1] else ""))
-        reply = fallback[0]
-    print_reply(now["pane_id"], reply, opts["max_chars"])
+    give_reply(now["pane_id"], new_path, offset, rows, opts["max_chars"], wait_seen)
+
+
+def run():
+    """main(), with the next step on standard error for exit 1 and 2 from any place, also a fault of the script."""
+    try:
+        main()
+        return
+    except SystemExit as stop:
+        code = stop.code
+        if isinstance(code, str):
+            print(code, file=sys.stderr)
+            code = 1
+    except Exception:
+        traceback.print_exc()
+        code = 1
+    # The private handoff protocol has a reader that knows its exits.
+    if code in (EXIT["error"], EXIT["usage"]) and "--handoff" not in sys.argv:
+        # A wait-only run waits for a prompt that went out earlier, so its error never permits a second send.
+        case = "sent" if SENT else "wait" if "--wait-only" in sys.argv else ""
+        next_step("error" if code == EXIT["error"] else "usage", case, file=sys.stderr)
+    sys.exit(code)
 
 
 if __name__ == "__main__":
-    main()
+    run()

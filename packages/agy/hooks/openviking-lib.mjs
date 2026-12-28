@@ -6,10 +6,9 @@
 // them with agy data. This file has no OpenViking import at the top, so the agy
 // transcript conversion stays testable without the plugin.
 import { createHash } from "node:crypto";
-import { statSync } from "node:fs";
 import { mkdir, readFile, readdir, rename, rm, stat, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { isAbsolute, join, relative, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
 export const CLIENT_ID = "antigravity-cli";
@@ -69,6 +68,21 @@ export function hashText(text) {
 // The installed OpenViking plugin
 // ---------------------------------------------------------------------------
 
+const CLAUDE_PLUGINS_DIR = join(".claude", "plugins");
+const PLUGIN_CACHE_DIR = join(CLAUDE_PLUGINS_DIR, "cache", "openviking", "openviking-memory");
+const OV_MARKETPLACE = "openviking";
+const OV_PLUGIN_NAME = "openviking-memory";
+const OV_PLUGIN_ID = `${OV_PLUGIN_NAME}@${OV_MARKETPLACE}`;
+
+export const PLUGIN_MODULE_DIRS = ["lib", join("scripts", "shared")];
+export const REQUIRED_PLUGIN_MODULES = [
+	"agent-hook-runtime.mjs",
+	"session-model.mjs",
+	"capture-utils.mjs",
+	"input-filters.mjs",
+];
+const PROXY = join("servers", "mcp-proxy.mjs");
+
 // The number at the start of each part; a part without one counts as 0.
 const versionParts = (name) => name.split(/[.-]/).map((part) => Number(/^[0-9]+/.exec(part)?.[0] ?? 0));
 
@@ -84,30 +98,217 @@ export function compareVersions(a, b) {
 	return a < b ? -1 : a > b ? 1 : 0;
 }
 
-/** The newest version folder of the plugin, as the kit installer finds it for the MCP proxy. */
-export async function pluginRoot() {
-	if (process.env.AGY_OV_PLUGIN_ROOT) return process.env.AGY_OV_PLUGIN_ROOT;
-	const base = join(homedir(), ".claude", "plugins", "cache", "openviking", "openviking-memory");
-	const versions = (await readdir(base)).sort(compareVersions);
-	if (!versions.length) throw new Error(`no OpenViking plugin in ${base}`);
-	return join(base, versions[versions.length - 1]);
+async function isRegularFile(path) {
+	try {
+		return (await stat(path)).isFile();
+	} catch {
+		return false;
+	}
 }
 
-export async function loadPlugin() {
-	const root = await pluginRoot();
-	// Match kit_agy.py: never mix modules from two plugin layouts.
-	const required = ["agent-hook-runtime.mjs", "session-model.mjs", "capture-utils.mjs", "input-filters.mjs"];
-	const folder = [join(root, "lib"), join(root, "scripts", "shared")].find((dir) =>
-		required.every((name) => statSync(join(dir, name), { throwIfNoEntry: false })?.isFile()));
-	if (!folder) throw new Error("OpenViking hook modules not found");
-	const load = (name) => import(pathToFileURL(join(folder, name)).href);
+async function isDirectory(path) {
+	try {
+		return (await stat(path)).isDirectory();
+	} catch {
+		return false;
+	}
+}
+
+async function readJsonFile(path) {
+	try {
+		return JSON.parse(await readFile(path, "utf8"));
+	} catch {
+		return null;
+	}
+}
+
+function isPathSource(value) {
+	if (typeof value !== "string") return false;
+	const trimmed = value.trim();
+	return trimmed !== "" && !/^[A-Za-z][A-Za-z0-9+.-]*:/.test(trimmed);
+}
+
+function isInsideDir(candidate, base) {
+	const rel = relative(resolve(base), resolve(candidate));
+	return rel === "" || (!rel.startsWith("..") && !isAbsolute(rel));
+}
+
+/** The module folder (lib/ for 1.x or scripts/shared/ for 0.x) when all required hook modules exist, else null. */
+export async function pluginModuleDir(root) {
+	if (typeof root !== "string" || !root.trim()) return null;
+	for (const rel of PLUGIN_MODULE_DIRS) {
+		const dir = join(root, rel);
+		const checks = await Promise.all(REQUIRED_PLUGIN_MODULES.map((name) => isRegularFile(join(dir, name))));
+		if (checks.every(Boolean)) return dir;
+	}
+	return null;
+}
+
+/** The rule of plugin_missing_parts in scripts/kit_agy.py: the MCP proxy and one complete module folder. */
+async function pluginComplete(root) {
+	return (await isRegularFile(join(root, PROXY))) && (await pluginModuleDir(root)) !== null;
+}
+
+async function missingPartsNote(root) {
+	if (await pluginModuleDir(root)) return `missing ${PROXY}`;
+	const existing = [];
+	for (const rel of PLUGIN_MODULE_DIRS) {
+		const dir = join(root, rel);
+		if (await isDirectory(dir)) {
+			const missing = [];
+			for (const name of REQUIRED_PLUGIN_MODULES) {
+				if (!(await isRegularFile(join(dir, name)))) missing.push(name);
+			}
+			existing.push({ rel, missing });
+		}
+	}
+	if (existing.length === 1 && existing[0].missing.length) {
+		return `missing ${existing[0].missing.join(", ")} in ${existing[0].rel}/`;
+	}
+	return "missing required modules in lib/ or scripts/shared/";
+}
+
+async function marketplacePluginRoots(home) {
+	const pluginsDir = join(home, CLAUDE_PLUGINS_DIR);
+	const [known, installed] = await Promise.all([
+		readJsonFile(join(pluginsDir, "known_marketplaces.json")),
+		readJsonFile(join(pluginsDir, "installed_plugins.json")),
+	]);
+	const rawInstalled = installed && typeof installed === "object" && installed.plugins && typeof installed.plugins === "object"
+		? installed.plugins[OV_PLUGIN_ID]
+		: null;
+	const installedEntries = (Array.isArray(rawInstalled) ? rawInstalled : [])
+		.filter((entry) => entry && typeof entry === "object")
+		.sort((a, b) => compareVersions(String(b.version || ""), String(a.version || "")));
+
+	const roots = [];
+	const market = known && typeof known === "object" ? known[OV_MARKETPLACE] : null;
+	if (market && typeof market === "object" && market.source && typeof market.source === "object"
+		&& market.source.source === "directory") {
+		const rawDir = (typeof market.source.path === "string" && market.source.path.trim())
+			|| (typeof market.installLocation === "string" && market.installLocation.trim())
+			|| "";
+		if (rawDir && isAbsolute(rawDir)) {
+			const marketDir = resolve(rawDir);
+			const manifest = await readJsonFile(join(marketDir, ".claude-plugin", "marketplace.json"));
+			const manifestPlugins = manifest && typeof manifest === "object" && Array.isArray(manifest.plugins)
+				? manifest.plugins
+				: [];
+			const before = roots.length;
+			for (const entry of manifestPlugins) {
+				if (!entry || typeof entry !== "object" || entry.name !== OV_PLUGIN_NAME) continue;
+				if (isPathSource(entry.source)) {
+					roots.push(resolve(marketDir, entry.source.trim()));
+				} else if (entry.source && typeof entry.source === "object"
+					&& entry.source.source === "directory" && isPathSource(entry.source.path)) {
+					roots.push(resolve(marketDir, entry.source.path.trim()));
+				}
+			}
+			if (roots.length === before) {
+				for (const entry of installedEntries) {
+					const relSource = entry.entryDeclarations?.relativeSource;
+					if (isPathSource(relSource)) roots.push(resolve(marketDir, relSource.trim()));
+				}
+			}
+		}
+	}
+
+	const cacheBase = join(home, PLUGIN_CACHE_DIR);
+	for (const entry of installedEntries) {
+		const rawPath = typeof entry.installPath === "string" ? entry.installPath.trim() : "";
+		if (!rawPath || !isAbsolute(rawPath)) continue;
+		const installPath = resolve(rawPath);
+		if (!isInsideDir(installPath, cacheBase)) roots.push(installPath);
+	}
+	return roots;
+}
+
+async function cachePluginRoots(home) {
+	const base = join(home, PLUGIN_CACHE_DIR);
+	let entries;
+	try {
+		entries = await readdir(base);
+	} catch {
+		return [];
+	}
+	return entries.sort(compareVersions).reverse().map((name) => join(base, name));
+}
+
+/**
+ * The first OpenViking plugin folder that holds the MCP proxy and all required hook modules (in lib/ or scripts/shared/),
+ * the same folder that the installer chooses (resolve_plugin in scripts/kit_agy.py):
+ * 1. AGY_OV_PLUGIN_ROOT when set (explicit override; fails if incomplete)
+ * 2. the in-place directory source from Claude Code's openviking marketplace / installed plugins metadata
+ * 3. cache versions under ~/.claude/plugins/cache/openviking/openviking-memory/ from newest to oldest
+ */
+export async function pluginRoot({ env = process.env, home = homedir() } = {}) {
+	const override = typeof env.AGY_OV_PLUGIN_ROOT === "string" ? env.AGY_OV_PLUGIN_ROOT.trim() : "";
+	if (override) {
+		const root = resolve(override);
+		if (await pluginComplete(root)) return root;
+		throw new Error(`OpenViking plugin at AGY_OV_PLUGIN_ROOT (${root}): ${await missingPartsNote(root)}`);
+	}
+	const seen = new Set();
+	const candidates = [];
+	for (const candidate of [...await marketplacePluginRoots(home), ...await cachePluginRoots(home)]) {
+		const normalized = resolve(candidate);
+		if (!seen.has(normalized)) {
+			seen.add(normalized);
+			candidates.push(normalized);
+		}
+	}
+	for (const candidate of candidates) {
+		if (await pluginComplete(candidate)) return candidate;
+	}
+	const checked = candidates.length
+		? `checked: ${candidates.join(", ")}`
+		: `no marketplace source or cache in ${join(home, PLUGIN_CACHE_DIR)}`;
+	throw new Error(`no complete OpenViking plugin found (${checked})`);
+}
+
+export async function loadPlugin(options) {
+	const root = await pluginRoot(options);
+	const dir = await pluginModuleDir(root);
+	const load = (name) => import(pathToFileURL(join(dir, name)).href);
 	const [runtime, sessionModel, captureUtils, inputFilters, pendingQueue] = await Promise.all([
-		...required.map(load),
+		load("agent-hook-runtime.mjs"),
+		load("session-model.mjs"),
+		load("capture-utils.mjs"),
+		load("input-filters.mjs"),
+		// Optional: without it the commit sweep replays nothing.
 		load("pending-queue.mjs").catch(() => ({})),
 	]);
 	// From the pending queue only the replay of the commit sweep.
 	const { replayPending } = pendingQueue;
-	return { root, ...runtime, ...sessionModel, ...captureUtils, ...inputFilters, replayPending };
+	return { root, moduleDir: dir, ...runtime, ...sessionModel, ...captureUtils, ...inputFilters, replayPending };
+}
+
+/**
+ * The recall values of the kit for agy: no lookup for a task notice, the text of an <hc> message without its wrapper,
+ * no resources and no session folders in the automatic recall, and a small profile at the start.
+ */
+export const RECALL_DEFAULTS = Object.freeze([
+	["OPENVIKING_RECALL_QUERY_FILTERS", "recallQueryFilters", [
+		String.raw`d|^\s*<(herdr-)?task-notification\b|`, String.raw`s|^\s*<hc\b[^>]*>||`, String.raw`s|</hc>\s*$||`,
+	]],
+	["OPENVIKING_RECALL_EXCLUDE_URIS", "recallExcludeUris", ["viking://resources", "viking://~/resources", "viking://~/sessions"]],
+	["OPENVIKING_PROFILE_TOKEN_BUDGET", "profileTokenBudget", 2000],
+]);
+/** The profile budget of the plugin when nobody sets one (`lib/config-schema.mjs` of the plugin). */
+const PLUGIN_PROFILE_BUDGET = 10000;
+
+/**
+ * The plugin configuration of a hook with the recall values of the kit. A variable that is set wins, also an empty one;
+ * a value of the OpenViking configuration file wins too. The plugin does not say where a value comes from, so a list with
+ * an entry and a budget other than the plugin default count as values of the user.
+ */
+export function loadHookConfig(plugin, cwd, env = process.env) {
+	const cfg = { ...plugin.loadAgentHookConfig(CLIENT_ID, cwd) };
+	for (const [variable, key, value] of RECALL_DEFAULTS) {
+		const own = Array.isArray(value) ? cfg[key]?.length : cfg[key] !== undefined && cfg[key] !== PLUGIN_PROFILE_BUDGET;
+		if (env[variable] === undefined && !own) cfg[key] = value;
+	}
+	return cfg;
 }
 
 /** The OpenViking session id of an agy conversation. */

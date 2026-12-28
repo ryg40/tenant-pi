@@ -49,7 +49,7 @@ A write answer can say "No UI is running ... `ok start`". Ignore it when the ser
 |---|---|
 | `projects/<slug>/brief` | Replace after a comparison. |
 | `projects/<slug>/handoffs` | Append only. |
-| `projects/<slug>/DUMMIES` | The session log of the `dummies` skill. Its script `page.py` writes it. |
+| `projects/<slug>/DUMMIES` | Read only: old session logs. No skill writes this page. |
 
 ## Check the path
 

@@ -27,7 +27,7 @@ export function gatePrompt(prompt) {
  * Ask the gate for one prompt. Resolves the `gate` part of a record line: `{ p, ms }` with the probability of
  * yes (4 decimals), or `{ ms, fallback }` with the fallback reason and no probability.
  * `decider` takes the options of `askNoul` (`baseUrl`, `apiKey`, shorter limits); the key comes from
- * `DECISION_API_KEY` of `env` otherwise.
+ * the shared key file, then `DECISION_API_KEY` of `env` otherwise.
  * @param {string} prompt the bare user prompt, with no task wrapper text
  * @param {{decider?: object, env?: Record<string, string|undefined>}} [options]
  */

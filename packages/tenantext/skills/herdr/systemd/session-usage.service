@@ -1,0 +1,23 @@
+# One reading of the agent sessions of this machine. Install and format: SESSION-USAGE.md of the herdr skill.
+[Unit]
+Description=Write the file with the agent sessions of this machine and their memory
+
+[Service]
+Type=oneshot
+# One line, for example CLONES=/srv/git /home/dev/git: the folders that hold the clones. CLONES= with no
+# folder is allowed. Without this file the unit fails, the old file stays, and a reader sees from its time that the
+# values are not known.
+EnvironmentFile=/etc/session-usage.env
+ExecStart=/usr/bin/python3 -I -B /usr/local/lib/session-usage/session_usage.py --out /var/lib/session-usage/session-usage.json --clones $CLONES
+TimeoutStartSec=30
+Nice=10
+UMask=0077
+NoNewPrivileges=true
+# The program only reads, and writes in one folder.
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=/var/lib/session-usage
+# No socket of any kind, so no network.
+RestrictAddressFamilies=none
+# Do not add PrivateTmp, PrivateUsers, ProtectProc or ProtectHome=true: the program would then not see the worktrees in
+# /tmp, the processes or the repositories, and would write numbers that are too small.

@@ -73,7 +73,7 @@ def begin(file, backend, space, me, old, harness, sid, started, key=None):
         data["socket"] = core_socket()
         data["goal"] = "pending"  # the result of the goal carry after the commit (goal_note)
     else:
-        data["old"].update(tab=old.get("tab"), label=old.get("label"))
+        data["old"].update(tab=old.get("tab"), label=old.get("label"), start=old.get("start"))
     save(data, "pending")
     index.symlink_to(path)
     sync_dir(index.parent)
@@ -111,6 +111,25 @@ def marker_path(data):
 def marker(data, line):
     return dict(attempt=data["attempt"], old=data["old"], candidate=data["candidate"],
                 sha256=hashlib.sha256(line).hexdigest())
+
+
+def withdraw(data):
+    """Take back a commitment on Herdr 1 while the work prompt was never typed. The marker alone commits, so its removal
+    ends each right of the candidate. False without proof that it is gone, also after a failed lookup: the transfer
+    stands."""
+    path = marker_path(data)
+    try:
+        path.unlink(missing_ok=True)
+        sync_dir(path.parent)
+    except OSError:
+        pass
+    try:
+        path.lstat()
+    except FileNotFoundError:
+        return True
+    except OSError:
+        pass
+    return False
 
 
 def commitment(data, line):
@@ -160,7 +179,10 @@ def committed_edge(path, row, line):
 
 
 def authorization(pane, record, core, live=None):
-    """Only a verified commit grants authority. A missing marker after commitment is not a pending launch."""
+    """Only a verified commit grants authority. A missing marker after commitment is not a pending launch.
+
+    Herdr 1 gives no generation with the pane, so until the delivery is recorded only the process that accepted has the
+    authority. After it, the agent of the pane can start again. A receipt of the older form (legacy) gives none."""
     try:
         data = read_attempt(record["handoff_file"], record["handoff_attempt"])
         if (data["backend"] != ("core" if core else "herdr1") or record["harness"] != data["harness"]
@@ -178,6 +200,8 @@ def authorization(pane, record, core, live=None):
             target = live if live is not None else observe(data, pane)
             if not new["pid"] or not new["created_ms"] or candidate(data, pane, new["name"], target) != new:
                 return "unverified"
+        elif legacy(data) or (outcome != "delivered" and not accepted(data, pane)):
+            return "unverified"
         return "authorized"
     except BAD_DATA:
         return "unverified"
@@ -293,11 +317,17 @@ def observe(data, pane):
     return result["result"]["pane"]
 
 
-def herdr_agent(pane):
+def herdr_agent(pane, running=True):
+    """The live agent record of a Herdr 1 pane with its process (with_agent_pid)."""
     code, result, _ = _common._run_json(["herdr", "agent", "get", pane], 10)
     if code or result["result"]["agent"]["pane_id"] != pane:
         raise ValueError
-    return result["result"]["agent"]
+    return _common.with_agent_pid(result["result"]["agent"], running)
+
+
+def legacy(data):
+    """True for a Herdr 1 attempt from before the start time of a process was saved: its receipt names no process."""
+    return data["backend"] == "herdr1" and not data["old"].get("start")
 
 
 def old_state(data, acceptance):
@@ -319,7 +349,8 @@ def old_state(data, acceptance):
             return "unknown"
     else:
         info = herdr_agent(pane)
-        if (target["workspace_id"] != data["space"] or not old["pid"] or info["pid"] != old["pid"]
+        if (target["workspace_id"] != data["space"] or not old["pid"] or not old.get("start")
+                or (info["pid"], info["start"]) != (old["pid"], old["start"])
                 or ("app" in old and info.get("agent") != old["app"])):
             return "unknown"
         if not record:
@@ -444,7 +475,38 @@ def cleanup_alerts(space, now):
             continue
 
 
-def delivery(data, new, target):
+def bound_receiver(data, pane, target, file, raw):
+    """The receiver of the acceptance (`pin`: its process, session and transcript bytes) when the pane still has it."""
+    import ask
+    core, pin = data["backend"] == "core", data["pin"]
+    if not core:
+        target = herdr_agent(pane)
+    receiver, _, path = ask.receiver_identity(core, target, data["old"]["pane"], data["space"], pane, data["harness"],
+                                              data["sid"], pin[0])
+    return receiver if path == pin[0] and ask.handoff_binding(receiver, file, raw[:pin[1]]) == pin else None
+
+
+def accepted(data, pane):
+    """True when the Herdr 1 pane still has the process that accepted. The candidate record cannot show this: Herdr 1
+    gives no process and no generation with the pane."""
+    import ask
+    for again in (True, True, False):
+        try:
+            file, raw, _ = ask.handoff_snapshot(data["pin"][0])
+            if file and bound_receiver(data, pane, None, file, raw):
+                return True
+        except BAD_DATA:
+            pass  # A write during the snapshot, or a refusal: a changed process stays changed.
+        if again:
+            time.sleep(0.2)
+    return False
+
+
+def delivery(data, new, target, recorded=False):
+    """`recorded`: the journal has the commitment and the delivery. For an attempt of the older form that is the proof:
+    its receipt cannot match a live process any more, and it was checked when the row was written."""
+    if recorded and legacy(data):
+        return "proven"
     pin = data.get("pin")
     if not pin:
         return "no transcript"
@@ -454,15 +516,12 @@ def delivery(data, new, target):
         return "no transcript"
     if growing or not data.get("work_digest") or not target:
         return "unconfirmed"
-    core = data["backend"] == "core"
-    sender, harness = data["old"]["pane"], data["harness"]
-    if not core:
-        target = herdr_agent(new["pane"])
-    receiver, _, path = ask.receiver_identity(core, target, sender, data["space"], new["pane"], harness, data["sid"], pin[0])
-    if path != pin[0] or ask.handoff_binding(receiver, file, raw[:pin[1]]) != pin:
+    receiver = bound_receiver(data, new["pane"], target, file, raw)
+    if not receiver:
         return "unconfirmed"
+    sender = data["old"]["pane"] if data["backend"] == "core" else None
     digest = bytes.fromhex(data["work_digest"])
-    received, _ = ask.handoff_turn(raw, pin[1], harness, digest, sender if core else None, True, receiver["sid"])
+    received, _ = ask.handoff_turn(raw, pin[1], data["harness"], digest, sender, True, receiver["sid"])
     return "proven" if received else "unconfirmed"
 
 
@@ -573,7 +632,7 @@ def report(data, scan=None):
     except BAD_DATA:
         pass
     try:
-        result["delivery"] = delivery(data, new, target)
+        result["delivery"] = delivery(data, new, target, (commit, outcome) == ("committed", "delivered"))
     except BAD_DATA:
         pass
     proven = result["delivery"] == "proven"

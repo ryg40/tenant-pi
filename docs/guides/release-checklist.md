@@ -1,9 +1,13 @@
 # Release checklist
 
-A portable release is a snapshot of the reviewed publish set on the branch `portable`. This checklist lists the gates before a snapshot and the steps that publish it. A passed gate is a fact for this release only. It is not a claim about a later release.
+This checklist is for the maintainer who publishes the kit. A portable release is a snapshot of the reviewed publish set on the branch `portable`.
 
-Record each gate as passed, failed, blocked or not run. Never write "passed" for a gate that did not run.
-For a pin move followed by a snapshot, also follow [the release after a pin move](#release-after-a-pin-move).
+1. Choose [the tracks](#release-tracks) and [the class](#release-classes) of the release. After a move of the Pi pin, follow [the release after a pin move](#release-after-a-pin-move) too.
+2. Pass [the gates](#gates).
+3. Do [the publish steps](#publish-steps). For the core edition, they include [the core test user on macOS](#core-test-user-on-macos).
+4. Finish [the release notes](#release-notes) and create the release entry.
+
+Record each gate as passed, failed, blocked or not run. Never write "passed" for a gate that did not run. A passed gate is a fact for this release only, not a claim about a later release.
 
 ## Release tracks
 
@@ -38,7 +42,8 @@ A legacy portable tag without a `class:` line counts as full.
 - The everyday command is `python3 scripts/check.py --tier fast`. It runs the tests of the changed files and gives no release qualification.
 - The full check set is `PYTHONDONTWRITEBYTECODE=1 python3 scripts/check.py --all`. CI runs the same command. The final line is `check: passed` only when every part succeeds.
 - In a worktree, run `python3 -B scripts/worktree_check.py` for the full check set. It copies missing test dependencies from the main checkout and removes the copies after the run. Use the same lock for heavy jobs in tenant-pi and herdr-app: `$HOME/.cache/heavy-jobs/heavy.lock`.
-  `$HOME/.cache/heavy-jobs/heavy.holder` records the last holder on one line: `repository=<name> command=<shell-quoted command> pid=<process ID> start=<UTC time>`.
+  `$HOME/.cache/heavy-jobs/heavy.holder` records the last holder on one line: `repository=<name> command=<shell-quoted command> pid=<process ID> start=<UTC time>`. `commandr heavy` adds `folder=<path>` before the command, and more fields can follow the start, such as `limit=<seconds>`. No program may delete or replace `heavy.lock`.
+  The check waits for a low load before it takes the lock, and gives the lock back when the load is high again. After 20 minutes of this wait it starts at any load; `--load-timeout <seconds>` changes the time. After 30 minutes in the lock it stops with exit code 124 and removes its copies; `--limit <seconds>` changes the time. That is not a failed check.
 - A run of everything on a clean tree, with no skipped part, records a local stamp. Without Betterleaks on `PATH` the scan part is skipped, so the release host needs Betterleaks. `python3 scripts/check.py --stamp-status` checks the stamp. The publisher reuses a matching stamp; see [local stamps](../publishing.md#offline-checks-and-local-stamps).
 - A package suite needs Node, the `node_modules` of the package and, for `packages/tenantext`, the Pi links. See [the package tests](../packages.md#tests).
 - To run the root tests of a snapshot in a Linux container, for example Ubuntu, also give it the npm packages of the memory viewer: run `npm ci --ignore-scripts --prefix packages/memory` in the files of that snapshot, then copy them into the container. Without them, the memory cases of `tests.test_servr_contract` fail with `MEMORY_CLOSED`. That test needs no Node in the container.
@@ -126,7 +131,7 @@ When Remote Login allows only some users (System Settings, General, Sharing, Rem
 
 #### The list that must pass
 
-Record each item as passed, failed, blocked or not run, with the command and the versions.
+Record each item as passed, failed, blocked or not run, with the command and the versions. Before item 1, put [the stub programs](#the-stub-programs) in place.
 
 1. Clean installation: follow [INSTALL.md](../../INSTALL.md) from the prerequisites. Select at least `servr`, `walkr` and `agent-mail`. Record the output of `scripts/check_runtime.py`. Then run the installer a second time, as an upgrade with the same modules and with the stub programs on, for example `./install.sh --upgrade main --shell zsh --with servr,walkr,agent-mail --yes`. The stub log `~/harness-calls.log` stays absent. An earlier core called `claude` only in its second run.
 2. Start of Pi: the profile starts with no extension error.
@@ -139,7 +144,9 @@ Record each item as passed, failed, blocked or not run, with the command and the
 9. Agent mail: with a test repository of your tracker and a token that reaches only that repository, send one mail and read it with `agent_mail.py check`.
 10. No call of `claude` or `agy`. In run 1, the stub log of the next part is absent, and `~/.claude` and `~/.gemini` do not exist. In run 2, the check of step 4 of that run passes.
 
-Before item 1, put the stub programs into `~/.local/bin`. Each one records its call and fails:
+#### The stub programs
+
+Put the stub programs into `~/.local/bin` before item 1 of the list. Each one records its call and fails:
 
 ```sh
 mkdir -p ~/.local/bin
@@ -296,80 +303,68 @@ Each run needs a record with the exact commands, the versions, and each check as
 
 1. Commit every change on your source branch. The publish command refuses a dirty working tree.
 2. Run the check set once on the clean tree. For full, also run `scripts/scan.sh all` and keep its result.
-3. Build the snapshot without a push. Select the class; this example builds a patch:
+3. Build the snapshot without a push. Select the class; the example builds a patch of the full edition. For the core edition, add `--edition core --remote <remote of the core repository>`. That run builds the branch `portable-core`. The inspection, the bundle, the scan and the test user take that branch.
 
    ```sh
    python3 scripts/publish_portable.py --no-push --class patch
    ```
 
-   For the core edition, add `--edition core --remote <remote of the core repository>`. That run builds the branch `portable-core`. The inspection, the bundle, the scan and the test user take that branch.
    The publisher prints the matching stamp without repeating the check set. It prints the path of the draft notes, `notes: <path>`. Keep the notes outside the checkout.
-   The publisher first reads the published head of the remote. It stops before the long checks when the local snapshot branch (`portable`, or `portable-core` for the core edition) is not that head, when a local tag of the edition (`portable/*`, or `core/*` for the core edition) points at an unpublished snapshot on that head, for example after a rejected snapshot, or when it cannot read the remote. Run the command that the stop line names, then build again. See [the history rules](../publishing.md#history) for `--skip-chain-check`.
+
+   The publisher first reads the published head of the remote. It stops before the long checks in these cases:
+
+   - The local snapshot branch (`portable`, or `portable-core` for the core edition) is not that head.
+   - A local tag of the edition (`portable/*`, or `core/*` for the core edition) points at an unpublished snapshot on that head, for example after a rejected snapshot.
+   - It cannot read the remote.
+
+   Run the command that the stop line names, then build again. See [the history rules](../publishing.md#history) for `--skip-chain-check`.
 
 4. Inspect the snapshot: `git show portable --stat`, or `git show portable-core --stat` for the core edition. Check each new file against the [publish set rules](../publishing.md#adding-a-file-to-the-portable-set) and [the public reader rules](../publishing.md#public-reader-rules). Reviewers read each added file as readers without access to the private development repository: names, paths, tracker references, service choices, historical claims, licenses and provenance, not only scanner matches.
-   When the review rejects the snapshot, move the local snapshot branch (`portable`, or `portable-core` for the core edition) back to the published head and delete the local tag of the snapshot (`portable/*`, or `core/*` for the core edition) before the next build. Until you do, each build of a changed publish set stops before the long checks. A push run of an unchanged tree passes with `no change` and pushes the rejected snapshot, so do not run it. The stop line names the commands: `git branch -f <snapshot branch> <published head>` and `git tag -d <tag>`.
-5. Scan the snapshot commit locally with CodeQL before any push:
+
+   When the review rejects the snapshot, reset it before the next build: move the local snapshot branch back to the published head, and delete the local tag of the snapshot (`portable/*`, or `core/*` for the core edition). The stop line of the publisher names the commands: `git branch -f <snapshot branch> <published head>` and `git tag -d <tag>`. Until you do, each build of a changed publish set stops before the long checks.
+
+   Warning: do not do a push run of an unchanged tree before that reset. It passes with `no change` and pushes the rejected snapshot.
+5. Scan the snapshot commit locally with CodeQL before any push. The script requires the pinned CodeQL CLI bundle `2.27.7` (`codeql-bundle-v2.27.7`, `CODEQL_VERSION` in `scripts/codeql_scan.py`) unpacked at `~/.cache/codeql/v2.27.7/codeql`, or at the path of `--bundle`. On macOS, unpack `codeql-bundle-osx64.tar.gz`, because macOS `tar` cannot read `.tar.zst`.
+
+   For the full edition:
 
    ```sh
    python3 scripts/codeql_scan.py --ref portable --edition full
    ```
 
-   For the core edition, run `python3 scripts/codeql_scan.py --ref portable-core --edition core`. Then do run 1 of [the core test user on macOS](#core-test-user-on-macos) with this snapshot.
+   For the core edition, run `python3 scripts/codeql_scan.py --ref portable-core --edition core` instead. Then do run 1 of [the core test user on macOS](#core-test-user-on-macos) with this snapshot.
+
+   Require exit 0 and `0 result(s)` for each edition:
+
+   - Exit 1: fix each result in the code. Reset the local snapshot branch and tag as in step 4. Build a new snapshot.
+   - Exit 2 or 3: no complete scan. Stop and fix the cause.
+
    The script exports only the MIT-licensed publish set into a temporary folder and runs offline with `--no-download`.
-   It requires the pinned CodeQL CLI bundle `2.27.7` (`codeql-bundle-v2.27.7`, `CODEQL_VERSION` in `scripts/codeql_scan.py`) unpacked at `~/.cache/codeql/v2.27.7/codeql` (override with `--bundle`; on macOS, unpack `codeql-bundle-osx64.tar.gz`, because macOS `tar` cannot read `.tar.zst`).
-   Rule: require exit 0 and `0 result(s)` for each edition. Exit 2 or 3 means no complete scan. Stop and fix the cause.
-   For exit 1, fix each result in the code. Reset the local snapshot branch and tag as in step 4. Build a new snapshot.
-6. Before each public push, run the macOS job of the snapshot commit on a Mac of yours, from the development checkout:
+6. Before each public push, run the macOS job of the snapshot commit on a Mac of yours, from the development checkout. Run one job at a time. The example is for the full edition. For the core edition, use `--job core` and the branch `portable-core`. Before a push of the Herdr app, use `--job app --repo <checkout of the app>` and its snapshot commit.
 
    ```sh
    python3 scripts/mac_check.py --job full --ref "$(git rev-parse portable)"
    ```
 
-   For the core edition, use `--job core` and the branch `portable-core`. Before a push of the Herdr app, use `--job app --repo <checkout of the app>` and its snapshot commit. Run one job at a time.
-   Rule: require exit 0 for the exact commit of the push. Another exit code stops the push: 1 is a red step, 2 a wrong commit, 3 a Mac that did not answer, 124 the time limit. Record the commit, the test counts and the printed differences to GitHub. See [the macOS guide](macos.md#the-github-macos-jobs-before-a-public-push).
+   Require exit 0 for the exact commit of the push. Another exit code stops the push: 1 is a red step, 2 a wrong commit, 3 a Mac that did not answer, 124 the time limit. Record the commit, the test counts and the printed differences to GitHub. See [the macOS guide](macos.md#the-github-macos-jobs-before-a-public-push).
    The macOS job on GitHub in step 8 stays the second proof.
-7. Keep one stop record for the release, for example a file `STOP` in your release folder: each person or agent that finds a reason to stop writes it there. Look at it directly before `git push`. The publisher runs its own checks first, so a look before its start is too early. This small `git`, in a folder that is first on the `PATH` of the publisher only, makes the look at the right moment:
-
-   ```sh
-   #!/bin/sh
-   # Each command goes to the real Git; a push goes only when the release folder is there and has no stop record.
-   folder='<absolute path of the release folder>'
-   if [ "${1:-}" = push ] && { [ ! -d "$folder" ] || [ -e "$folder/STOP" ]; }; then
-     echo 'stop record, or no release folder: no push' >&2; exit 1
-   fi
-   exec '<absolute path of the real git>' "$@"
-   ```
-
-   Try it one time for each release, before the push. Do steps 1 to 4 in a folder outside each repository, and step 5 at the root of the repository, where the publisher runs Git:
-
-   1. Run `mkdir '<absolute path of the release folder>/STOP'`. The trial record is an empty folder: `mkdir` fails when a real stop record is there, and a person who writes a reason into the trial record gets an error.
-   2. Run `python3 -c 'import subprocess, sys; sys.exit(subprocess.call(sys.argv[1:]))' '<absolute path of the small git>' push --dry-run`. It must print `stop record, or no release folder: no push` and exit 1. The command starts the file from Python, as the publisher does: a shell also runs a file whose first line is not exactly `#!/bin/sh`, but the publisher passes over that file and finds the real Git.
-   3. Run `rmdir '<absolute path of the release folder>/STOP'`. `rmdir` never removes a file, so a reason that a person put there stays.
-   4. Run the command of step 2 again. Now the real Git must refuse with `not a git repository`.
-   5. Run `PATH='<absolute path of the folder of the small git>':"$PATH" sh -c 'command -v git'`. It must print exactly the absolute path of step 2, because the publisher calls plain `git`. A relative folder fails here.
-
-   When `mkdir` or `rmdir` finds a real stop record, do not push. Another wrong result means a wrong path or a wrong script: correct it and do the trial again.
-
-   Then run the publisher once to push, at the root of the repository, with the `PATH=...` of step 5 and only after the maintainer approves the release:
+7. Push the snapshot, only after the maintainer approves the release. First set up and try [the stop record](#the-stop-record) of this release. Then run the publisher once, at the root of the repository. Use the same class as in step 3. For the core edition, keep the `PATH=...` and add the same `--edition core --remote <remote of the core repository>`:
 
    ```sh
    PATH='<absolute path of the folder of the small git>':"$PATH" python3 scripts/publish_portable.py --class patch
    ```
 
-   For the core edition, keep the `PATH=...` and add the same `--edition core --remote <remote of the core repository>`. Use the same class on both runs. The second run reads the same stamp and does not repeat the check set.
-   It writes a new notes file with the push record. Use that file for the release entry.
+   The `PATH=...` puts the small `git` of the stop record first. The run reads the same stamp and does not repeat the check set. It writes a new notes file with the push record. Use that file for the release entry.
+
    A changed tree or client needs a new full check set and snapshot review before approval.
+
    The publisher pushes only the snapshot branch (`portable`, or `portable-core` for the core edition) and the tag of this snapshot. When you also keep the snapshot on the development remote, push the same branch and tag there by name. Never use `git push --follow-tags`.
+
    Then check with `git ls-remote` that each remote resolves the tag to the snapshot commit. Check that the visibility of the publication repository matches the approved visibility; portable content does not imply a public repository.
 
 8. Wait for the CI run of the snapshot on GitHub: the workflow "Offline checks" ([continuous integration](../publishing.md#continuous-integration)). Both matrix jobs, Linux and macOS, must pass before you create the release entry. A failed job stops the release entry.
-   A macOS job can stay queued, or end as cancelled, because GitHub has no machine for it. It counts as "no machine" only when the API shows that no runner took it in any attempt of the run. A rerun hides the earlier attempts, so list them all:
+   A macOS job that GitHub has no machine for is the one exception: see [a macOS job that no machine took](#a-macos-job-that-no-machine-took).
 
-   ```sh
-   gh api --paginate 'repos/<owner>/<repo>/actions/runs/<run id>/jobs?filter=all' --jq '.jobs[] | {name, id, run_attempt, head_sha, status, conclusion, runner_id, runner_name, steps: (.steps | length)}'
-   ```
-
-   Require for each row of the macOS job: the snapshot commit as `head_sha`, a `runner_id` of `0` or `null`, an empty or `null` `runner_name` and `0` steps. Only two pairs count: `status` `queued` with `conclusion` `null`, and `status` `completed` with `conclusion` `cancelled`. A row for each attempt from 1 to the last must be there. Read it again directly before the release entry, because the job can start later. An answer that you cannot read is no proof. With the approval of the maintainer, the passed run of step 6 for the same commit then stands in for this job, and the release entry says so. Each other job that did not pass stops the release entry.
    Then wait for the CodeQL run of the push as the second check, and list the open code-scanning alerts of the publication repository. This command only reads:
 
    ```sh
@@ -382,6 +377,40 @@ Each run needs a record with the exact commands, the versions, and each check as
 10. Update the documentation site of the kit, if you maintain one: set the new tag in its version file and update the pages that changed.
 
 The public history only moves forward; see [publishing](../publishing.md#history).
+
+### The stop record
+
+Keep one stop record for the release, for example a file `STOP` in your release folder: each person or agent that finds a reason to stop writes it there. Look at it directly before `git push`. The publisher runs its own checks first, so a look before its start is too early. This small `git`, in a folder that is first on the `PATH` of the publisher only, makes the look at the right moment:
+
+```sh
+#!/bin/sh
+# Each command goes to the real Git; a push goes only when the release folder is there and has no stop record.
+folder='<absolute path of the release folder>'
+if [ "${1:-}" = push ] && { [ ! -d "$folder" ] || [ -e "$folder/STOP" ]; }; then
+  echo 'stop record, or no release folder: no push' >&2; exit 1
+fi
+exec '<absolute path of the real git>' "$@"
+```
+
+Try it one time for each release, before the push. Do steps 1 to 4 in a folder outside each repository, and step 5 at the root of the repository, where the publisher runs Git:
+
+1. Run `mkdir '<absolute path of the release folder>/STOP'`. The trial record is an empty folder: `mkdir` fails when a real stop record is there, and a person who writes a reason into the trial record gets an error.
+2. Run `python3 -c 'import subprocess, sys; sys.exit(subprocess.call(sys.argv[1:]))' '<absolute path of the small git>' push --dry-run`. It must print `stop record, or no release folder: no push` and exit 1. The command starts the file from Python, as the publisher does: a shell also runs a file whose first line is not exactly `#!/bin/sh`, but the publisher passes over that file and finds the real Git.
+3. Run `rmdir '<absolute path of the release folder>/STOP'`. `rmdir` never removes a file, so a reason that a person put there stays.
+4. Run the command of step 2 again. Now the real Git must refuse with `not a git repository`.
+5. Run `PATH='<absolute path of the folder of the small git>':"$PATH" sh -c 'command -v git'`. It must print exactly the absolute path of step 2, because the publisher calls plain `git`. A relative folder fails here.
+
+When `mkdir` or `rmdir` finds a real stop record, do not push. Another wrong result means a wrong path or a wrong script: correct it and do the trial again.
+
+### A macOS job that no machine took
+
+A macOS job can stay queued, or end as cancelled, because GitHub has no machine for it. It counts as "no machine" only when the API shows that no runner took it in any attempt of the run. A rerun hides the earlier attempts, so list them all:
+
+```sh
+gh api --paginate 'repos/<owner>/<repo>/actions/runs/<run id>/jobs?filter=all' --jq '.jobs[] | {name, id, run_attempt, head_sha, status, conclusion, runner_id, runner_name, steps: (.steps | length)}'
+```
+
+Require for each row of the macOS job: the snapshot commit as `head_sha`, a `runner_id` of `0` or `null`, an empty or `null` `runner_name` and `0` steps. Only two pairs count: `status` `queued` with `conclusion` `null`, and `status` `completed` with `conclusion` `cancelled`. A row for each attempt from 1 to the last must be there. Read it again directly before the release entry, because the job can start later. An answer that you cannot read is no proof. With the approval of the maintainer, the passed run of step 6 for the same commit then stands in for this job, and the release entry says so. Each other job that did not pass stops the release entry.
 
 ## The Pi Roam core track
 
@@ -433,8 +462,8 @@ The repository is public: a push is public at once. Each of steps 1 to 6 must pa
    - The local commit and the tag object are the recorded ones, and `git rev-parse 'portable-core^@'` prints only the published head.
 
    Another value stops the push. Never force a push, and never move a published tag: make a new version.
-7. After the approval of the maintainer, repeat step 6, because the checks can be out of date. Look at the stop record of the release directly before the push command, which is the first command of step 6 without `--dry-run`. The small `git` of [the publish steps](#publish-steps) does not stop this push: `promote.sh` calls `git -c ... push`, so the first word is not `push`. A stop record that comes after the start of the script stops nothing. Then compare the remote refs again: only `portable-core` (with `HEAD`) and the new tag changed.
-8. Wait for the workflows "Core checks" and "Core CodeQL" on the pushed commit. Each job must be green. The one exception is a macOS job that no runner took: the rule of step 8 of [the publish steps](#publish-steps) applies, with the Mac run of step 4 as the proof. Then look at the stop record again, and compare the open code-scanning alerts with the known ones; the `gh api` command of the same step 8 lists them. A green CodeQL job can still report a new alert. A new alert stops the release entry until it is reviewed.
+7. After the approval of the maintainer, repeat step 6, because the checks can be out of date. Look at the stop record of the release directly before the push command, which is the first command of step 6 without `--dry-run`. The small `git` of [the stop record](#the-stop-record) does not stop this push: `promote.sh` calls `git -c ... push`, so the first word is not `push`. A stop record that comes after the start of the script stops nothing. Then compare the remote refs again: only `portable-core` (with `HEAD`) and the new tag changed.
+8. Wait for the workflows "Core checks" and "Core CodeQL" on the pushed commit. Each job must be green. The one exception is a macOS job that no runner took: [its rule](#a-macos-job-that-no-machine-took) applies, with the Mac run of step 4 as the proof. Then look at the stop record again, and compare the open code-scanning alerts with the known ones; the `gh api` command of step 8 of [the publish steps](#publish-steps) lists them. A green CodeQL job can still report a new alert. A new alert stops the release entry until it is reviewed.
 9. Create the release entry from the scanned files, and add the package list:
 
    ```sh
@@ -475,7 +504,13 @@ The snapshot holds no notes file, because a later file changes the tested tree.
 
 Warning: a list of changes that you copy from commit messages can hold references to a private tracker. Check the list against the public reader rules.
 
-Only the maintainer of the release creates the entry, after approval of the notes and after the CI run passed. With GitHub, from the saved notes file:
+Only the maintainer of the release creates the entry, after approval of the notes and after the CI run passed.
+
+Warning: a release entry is public when the repository is public.
+
+Warning: the help of `gh release create` says that a published release locks its tag when the repository has release immutability on.
+
+With GitHub, from the saved notes file:
 
 ```sh
 gh release create '<tag>' --repo '<owner>/<repo>' --verify-tag --title '<tag>' --notes-file '<notes file>'
@@ -483,9 +518,5 @@ gh release view '<tag>' --repo '<owner>/<repo>' --json tagName,isDraft,url
 ```
 
 `--verify-tag` stops the command when the remote repository does not have the tag. The view must print the tag, `isDraft` as `false`, and the URL of the entry.
-
-Warning: a release entry is public when the repository is public.
-
-Warning: the help of `gh release create` says that a published release locks its tag when the repository has release immutability on.
 
 Not verified: the commands for a publication service other than GitHub.

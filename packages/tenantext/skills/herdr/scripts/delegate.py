@@ -22,6 +22,7 @@ The steps run as child processes, with their own checks and exit codes:
   wait   watch.py --pane <pane> --file <result-file> --timeout <timeout> --blocked. The result file, not the end of a
          turn, ends the task. A pane that stops on a question or an approval ends the wait with exit 4. In a space
          with auto-approval on, the watcher answers agy permission cards (full edition only, when present) and waits on.
+         A pane that stops in the send step, after the send, goes to this wait too: watch.py decides on the stop.
 
 --timeout   the wait for the result file in seconds (default 3600)
 --notes     an existing session NOTES.md: after the send, one launch line is appended (UTC time, the say name and the
@@ -551,9 +552,9 @@ def flow():
 
 def send_and_wait(address, pane, opts):
     # send: one time only
-    watch = command("watch.py", "--pane", address, "--file", opts["result"], "--timeout", opts["timeout"], "--blocked")
+    wait = ["watch.py", "--pane", address, "--file", opts["result"], "--timeout", str(opts["timeout"]), "--blocked"]
+    STATE["watch"] = watch = command(*wait)
     reread = command("last-reply.py", address)
-    STATE["watch"] = watch
     STATE["step"] = "send"
     ledger = ["--task", LEDGER["key"], "--space", LEDGER["space"]] if LEDGER["key"] else []
     code, out = run(["ask.py", address, "--file", opts["task"], "--timeout", str(SEND_TIMEOUT), *ledger],
@@ -561,26 +562,17 @@ def send_and_wait(address, pane, opts):
     LEDGER["send"] = task_send_state(out)
     if opts.get("notes"):
         append_notes(opts["notes"], pane, opts)
-    if code not in (ASK["reply"], ASK["timeout"]):
+    stopped = code == ASK["blocked"] and sent_state(out) == "blocked"  # sent: the wait reads the pane and decides
+    if code not in (ASK["reply"], ASK["timeout"]) and not stopped:
         unknown = f"the delivery is not known. Read the pane with `{reread}`."
-        sent = code not in (ASK["busy"], ASK["api_error"])
-        if code is None or code < 0:
+        sent = code not in (ASK["busy"], ASK["api_error"]) and sent_state(out) != "not_sent"
+        if code is None or code < 0 or (code == ASK["blocked"] and sent_state(out) != "not_sent"):
             nxt = unknown
         elif code == ASK["blocked"]:
-            state = sent_state(out)
-            if state == "not_sent":
-                sent = False
-                nxt = ("nothing was sent: the pane waited on a question or an approval. Show the screen text to the "
-                       "user; do not answer it yourself. After the decision, send the task one time with "
-                       f"`{command('ask.py', address, '--file', opts['task'])}`, or close the pane.")
-            elif state == "blocked":
-                nxt = ("the task was sent. In a space with auto-approval on, the watcher answers agy permission "
-                       f"cards: wait for the result file with `{watch}` now. Else show the screen text to the user; do "
-                       f"not answer it yourself. After the decision, wait for the result file with `{watch}`.")
-            else:
-                nxt = unknown
-        elif code == GUARD and sent_state(out) == "not_sent":
-            sent = False  # the guard refused before any text went in; the ledger row says not_sent
+            nxt = ("nothing was sent: the pane waited on a question or an approval. Show the screen text to the user; "
+                   "do not answer it yourself. After the decision, send the task one time with "
+                   f"`{command('ask.py', address, '--file', opts['task'])}`, or close the pane.")
+        elif code == GUARD and not sent:  # the guard refused before any text went in; the ledger row says not_sent
             nxt = ("nothing was sent: the handoff guard of ask.py refused the send (a handoff retired this coordinator "
                    "or is pending). The coordinator that owns the work " + (
                        f"collects the task ledger and follows the decision of task {LEDGER['key']}."
@@ -598,15 +590,16 @@ def send_and_wait(address, pane, opts):
 
     # wait
     STATE["step"] = "wait"
-    code, out = run(["watch.py", "--pane", address, "--file", opts["result"], "--timeout", str(opts["timeout"]),
-                     "--blocked", *ledger], timeout=opts["timeout"] + GRACE)
+    code, seen = run([*wait, *(["--stopped"] if stopped else []), *ledger], timeout=opts["timeout"] + GRACE)
+    if stopped and code == EXIT["blocked"] and TAIL not in (seen or ""):
+        seen = out + (seen or "")  # the first status read failed; a wait that read the screen prints TAIL, also when it is empty
     if code != 0:
         nxt = {
             EXIT["timeout"]: f"the result file is not ready yet. Run watch.py again with the same file: `{watch}`.",
             EXIT["blocked"]: "show the screen text to the user; do not answer it yourself. "
                              f"After the decision, wait again with `{watch}`.",
         }.get(code, f"read the error of watch.py, then wait with `{watch}`.")
-        fail("wait", "watch.py", code, out, [pane], nxt)
+        fail("wait", "watch.py", code, seen, [pane], nxt)
 
     STATE["step"] = "done"
     print(f"result: {opts['result']}")

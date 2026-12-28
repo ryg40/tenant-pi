@@ -101,7 +101,7 @@ from _common import (CONTRACT, RETIRED_ROLE, ROLES, TASK_ROLES as PANE_TASK_ROLE
                      exit_codes, hc, hc_command, herdr, herdr_app_pane, is_retired, live_agents, move_coordinator_links,
                      _mac_process, absent_pid, parent_pid, read_record, record_path, remove_record,
                      require_backend, require_handoff_ready, retired_path, tabs, warn, write_record, LedgerError,
-                     TASK_FILES, handoff_wait, ledger_locked, ledger_read, task_authority)
+                     TASK_FILES, handoff_wait, ledger_locked, ledger_read, task_authority, with_agent_pid)
 import _common  # noqa: E402
 __doc__ = _common.edition_doc(__doc__)
 import free_review  # noqa: E402
@@ -115,6 +115,8 @@ SPAWN_EXIT = exit_codes("spawn")
 MARKER = CONTRACT["handoff"]["accepted_marker"]
 ASK_EXIT = exit_codes("ask")
 NOT_DELIVERED = CONTRACT["ask"]["exit"]["no_turn"]["handoff_not_delivered"]
+NOT_TYPED = CONTRACT["ask"]["exit"]["no_turn"]["handoff_not_typed"]
+NOT_STARTED = "ask.py did not start"
 HARNESSES = ("claude", "pi", "agy")
 # A work receipt does not require the turn to finish.
 SEND_SECONDS = 45
@@ -355,7 +357,7 @@ class CallerGone(OSError):
 
 
 def legacy_caller(me, workspace):
-    """Herdr 1 has a tab label rather than a terminal role. Some versions omit the tab or process fields."""
+    """Herdr 1 has a tab label rather than a terminal role. Some versions omit the tab."""
     code, data, _ = herdr("pane", "get", me, timeout=15)
     if error_code(data) == "pane_not_found":
         raise CallerGone("caller pane is gone")
@@ -372,6 +374,9 @@ def legacy_caller(me, workspace):
     info = agent_info(me) or {}
     if info.get("pane_id") != me:
         raise OSError("caller agent is missing or changed")
+    info = with_agent_pid(info)
+    if not info["pid"]:
+        raise OSError("caller agent process cannot be identified")
     return dict(info, tab=tab, label=label)
 
 
@@ -482,7 +487,7 @@ def verify_caller(core, me, workspace, old, saved, *, retired=False, excluded=Fa
                  "app": (live_app(live), live_app(old))}
     else:
         live = legacy_caller(me, workspace)
-        facts = {key: (live.get(key), old.get(key)) for key in ("agent", "tab", "label")}
+        facts = {key: (live.get(key), old.get(key)) for key in ("agent", "tab", "label", "start")}
     for key in ("created_ms", "pid"):
         facts[key] = live.get(key), old.get(key)
     for key, (now, before) in facts.items():
@@ -2760,7 +2765,8 @@ def ask(pane, prompt, timeout, harness, sid, pin=None, grace=ASK_GRACE):
     except subprocess.TimeoutExpired:
         return None, f"ask.py did not end within {timeout + grace} seconds"
     except OSError as exc:
-        return None, f"ask.py did not start: {exc.strerror}"
+        # Only a failed exec names the file. Without a filename ask.py can have run, so its send is not known.
+        return None, f"{NOT_STARTED if exc.filename else 'ask.py failed to run'}: {exc.strerror}"
     except UnicodeError:
         return None, "unreadable receipt"
     if p.stderr:
@@ -2773,6 +2779,8 @@ def ask(pane, prompt, timeout, harness, sid, pin=None, grace=ASK_GRACE):
         if p.returncode == ASK_EXIT["no_turn"] and not receipt and isinstance(reason, str):
             if pin and path == pin[0] and reason == NOT_DELIVERED:
                 return NOT_DELIVERED, reason
+            if pin and reason.startswith(NOT_TYPED):
+                return None, reason
             detail = f" ({path})" if path and (not pin or pin[0] != path) else ""
             return None, f"ask.py exit {p.returncode}: {reason}{detail}"
         if pin is None:
@@ -3299,8 +3307,35 @@ def start_removal(data):
         return False
 
 
-def rollback(found, workspace, me, pane, name, started, attempt=None):
-    """Close only this uncommitted candidate. A name, a stale record or a role label alone is insufficient."""
+def launched_process(pane):
+    """[pid, start] of the harness in the Herdr 1 pane, also when it is stopped. None when the lookup gives no process:
+    that never means the same process."""
+    try:
+        info = attempts.herdr_agent(pane, running=False)
+        return [info["pid"], info["start"]] if info["pid"] else None
+    except attempts.BAD_DATA:
+        return None
+
+
+def holds_process(pane, process):
+    """True with proof that the Herdr 1 pane still has `process` (launched_process): it is the harness there, or it is
+    stopped below the shell of the pane, and that shell is in front. A failed lookup is no proof."""
+    if not process:
+        return False
+    if launched_process(pane) == process:
+        return True
+    info, _ = _common.herdr1_processes(pane)  # A stopped agent leaves the foreground: Herdr shows only the shell then.
+    shell = info.get("shell_pid")
+    return bool(shell and info.get("foreground_process_group_id") == shell and _common.descends_from(shell, process[0])
+                and _common.process_start(process[0]) == process[1])
+
+
+def rollback(found, workspace, me, pane, name, started, attempt=None, launched=None):
+    """Close only this uncommitted candidate. A name, a stale record or a role label alone is insufficient.
+
+    `launched`: after a good start on Herdr 1, a list with the launched process (or None when it is unknown). The pane
+    then closes only with proof that it still has that process. After a failed start `launched` is None, so only the
+    pane and its record count. The driver holds it: a failed write of the attempt cannot hide a good start."""
     if pane == me or not name or not workspace:
         return False
 
@@ -3337,6 +3372,8 @@ def rollback(found, workspace, me, pane, name, started, attempt=None):
         current = attempts.candidate(attempt, pane, name, term if found["backend"] == "core" else live)
         if not current or (attempt.get("candidate") and current != attempt["candidate"]):
             return False
+    if launched and not holds_process(pane, launched[0]):
+        return False
     if found["backend"] == "core":
         hc("kill", pane, "--json", timeout=30)
         deadline = time.monotonic() + ROLLBACK_SECONDS
@@ -3365,7 +3402,8 @@ def rollback(found, workspace, me, pane, name, started, attempt=None):
 
 
 def restore_previous(found, me, workspace, old, saved, key):
-    """Called only before ownership commitment, after verified candidate closure."""
+    """Called only without an ownership commitment (none yet, or withdrawn), after verified candidate closure. On Herdr 1
+    the candidate can also stay open: with no commitment, `authorization` gives that pane no work."""
     if not record_absent(me) and read_record(me) != saved:
         return False
     if found["backend"] == "core":
@@ -3376,10 +3414,11 @@ def restore_previous(found, me, workspace, old, saved, key):
             verify_caller(False, me, workspace, old, saved, excluded=record_absent(me))
         except OSError:
             return False
-    try:
-        write_record(me, saved)
-    except OSError:
-        return False
+    if found["backend"] == "core" or read_record(me) != saved:  # On Herdr 1 take_back can have written it already.
+        try:
+            write_record(me, saved)
+        except OSError:
+            return False
     if read_record(me) != saved:
         return False
     if found["backend"] != "core":
@@ -3906,7 +3945,36 @@ def transfer(opts, found, me, workspace, own_harness, saved, old_record, if_open
     committing = False
     retirement_attempted = excluded = appended = False
     pane, name, code = None, None, None
+    launched = None  # Herdr 1, after a good start: [the launched process, or None when it is unknown] (rollback)
     data = None
+
+    def undo():
+        """Close the candidate and give the old coordinator its work back. Only without a commitment."""
+        closed = rollback(found, workspace, me, pane, name, started, data, launched) if pane else None
+        if pane:
+            candidate = f"{pane} ({name})" if name else pane
+            if not closed and on_core:
+                print(f"Warning: cannot verify rollback. Candidate {candidate} may still be open. "
+                      f"Inspect it, pane {me} and the journal. Do not retry.", flush=True)
+            elif not closed:
+                print(f"Candidate {candidate} stays open: no proof that it still has the process that was started. "
+                      "It owns no work. Inspect it before you close it.", flush=True)
+            if closed or not on_core:
+                back = excluded
+                if retirement_attempted and not excluded:
+                    # The core may have applied the label before a timeout. Check before reporting recovery.
+                    back = not read_record(me) or not matches_role(me, workspace, old_record, "coordinator")
+                if back and not restore_previous(found, me, workspace, old_record, saved, key):
+                    print(f"Handoff undone; cannot confirm restoration of {me}. Inspect its record and label."
+                          + ("" if on_core else f" Next: --reconcile --attempt {key}."), flush=True)
+                elif on_core:
+                    print(f"Rolled back candidate {pane}. Check {me} before continuing.", flush=True)
+                else:
+                    print(f"{f'Rolled back candidate {pane}. ' if closed else ''}{me} has the work again. "
+                          "Continue there, or start a new handoff.", flush=True)
+        if appended and (not pane or closed or not on_core):
+            restore_file(path, text)  # no new coordinator: the old one keeps the work and its role models
+
     try:
         lines = core_open_panes(workspace, me) if on_core else open_panes(workspace, me)
         opts, coordinator, harness = launch_target(asked, own_harness, target_app, me)
@@ -3924,6 +3992,9 @@ def transfer(opts, found, me, workspace, own_harness, saved, old_record, if_open
         print(f"attempt {data['attempt']}: launch", flush=True)
         launch_opts = dict(opts, backend=found["backend"], attempt=data["attempt"])
         pane, name, code = spawn(launch_opts, harness, start_folder(found, me), path, sid)
+        if pane and not code and not on_core:
+            launched = [None]  # The start is a fact before the lookup, also when that is interrupted.
+            launched[0] = launched_process(pane)
         if not pane and code == 124:
             record = attempts.launch_record(data)
             if record:
@@ -3940,6 +4011,8 @@ def transfer(opts, found, me, workspace, own_harness, saved, old_record, if_open
             reason = "startup question" if code == SPAWN_EXIT["startup_question"] else "start failed"
             fail(f"launch: spawn.py exit {code} ({reason}) for {pane} {name}",
                  EXIT["startup_question"] if code == SPAWN_EXIT["startup_question"] else EXIT["spawn_failed"])
+        if not on_core:
+            attempts.save(data, "candidate", process=launched[0])
         print(f"acceptance: waiting up to {opts['timeout']} seconds", flush=True)
         code, pin = ask(pane, start_prompt(path, me, key), opts["timeout"], harness, sid)
         if code != 0:
@@ -3953,11 +4026,16 @@ def transfer(opts, found, me, workspace, own_harness, saved, old_record, if_open
             fail("the prepared watchdog exited before ownership transferred", EXIT["record_failed"])
         waits, rejected = None, []
 
+        def verify_accepted():
+            if not on_core and not attempts.accepted(data, pane):
+                raise OSError(f"the process that accepted the handoff no longer runs in {pane}, or it is stopped")
+
         def verify_commit():
             # The lock can outlast a pane or its local record. Check the receiver before excluding the sender for good.
             if live_candidate(data, pane, name) != new:
                 raise OSError("candidate identity changed")
             verify_caller(on_core, me, workspace, old_record, saved, retired=on_core, excluded=True)
+            verify_accepted()  # Last: a process that comes later gets nothing from `authorization`.
 
         try:
             verify_caller(on_core, me, workspace, old_record, saved)
@@ -3970,6 +4048,7 @@ def transfer(opts, found, me, workspace, own_harness, saved, old_record, if_open
                 waits, rejected = wait_record(workspace, dict(old_record, address=me), pane)
             attempts.save(data, "excluding")
             verify_caller(on_core, me, workspace, old_record, saved, retired=on_core)
+            verify_accepted()
             excluded = True
             if not on_core:
                 attempts.publish(Path(retired_path(me)), key)
@@ -3996,45 +4075,53 @@ def transfer(opts, found, me, workspace, own_harness, saved, old_record, if_open
                 if state == "committed":
                     if_open.append(data)
                     carry_goal(on_core, data, own_harness, agent)
-                    clear_handoff_tag(data, pane, name)
+                    if on_core:
+                        clear_handoff_tag(data, pane, name)
                 finish_attempt(data, "failed", str(exc))
                 owner = f"Only {pane} owns the work." if state == "committed" else "Ownership is unknown."
                 fail(f"Commit error: {exc}. {owner} No work prompt or close sent. "
                      f"Inspect --reconcile --attempt {data['attempt']}.", EXIT["send_failed"])
         if data:
             finish_attempt(data, "failed", getattr(exc, "cause", None) or str(exc) or type(exc).__name__)
-        closed = None
-        if pane:
-            closed = rollback(found, workspace, me, pane, name, started, data)
-            if not closed:
-                candidate = f"{pane} ({name})" if name else pane
-                print(f"Warning: cannot verify rollback. Candidate {candidate} may still be open. "
-                      f"Inspect it, pane {me} and the journal. Do not retry.", flush=True)
-            else:
-                if retirement_attempted and not excluded:
-                    # The core may have applied the label before a timeout. Check before reporting recovery.
-                    excluded = not read_record(me) or not matches_role(me, workspace, old_record, "coordinator")
-                if excluded and not restore_previous(found, me, workspace, old_record, saved, key):
-                    print(f"Candidate closed; cannot confirm restoration of {me}. Inspect its record and label.", flush=True)
-                else:
-                    print(f"Rolled back candidate {pane}. Check {me} before continuing.", flush=True)
-        if appended and (not pane or closed):
-            restore_file(path, text)  # no new coordinator: the old one keeps the work and its role models
+        undo()
         if isinstance(exc, OSError):
             fail(str(exc), EXIT["record_failed"])
         raise
 
-    # The marker now assigns the work to the new pane. No outcome of the second send returns it to the caller.
+    # The marker now assigns the work to the new pane. No outcome of the second send returns it to the caller, except on
+    # Herdr 1 a failure that is known to come before the work prompt was typed: a refusal of ask.py, an ask.py that did
+    # not start, or a failed local step before the send (status "failed").
     # The goal of the space goes with it, before the tag of the new pane goes: its first turn end as coordinator holds it.
     if_open.append(data)
     goal = carry_goal(on_core, data, own_harness, agent)
-    clear_handoff_tag(data, pane, name)
+    if on_core:
+        clear_handoff_tag(data, pane, name)
     outcome = None
+    withdrawn = False
     status = "failed"
     why = None
     kept = False
     notes = []
     question = False
+
+    def take_back(reason):
+        """Herdr 1, nothing was typed: withdraw the marker and fail, then the old coordinator gets its work back (undo).
+        Its record comes back first: with a full disk the new pane must keep the work. Until undo removes the .retired
+        marker, that record gives no rights. This returns when the record cannot be written or the marker can still be
+        there: the transfer stands."""
+        nonlocal status, withdrawn
+        if on_core or not record_absent(me):
+            return
+        try:
+            write_record(me, saved)
+        except OSError:
+            return
+        if read_record(me) != saved or not attempts.withdraw(data):
+            remove_record(me)  # The state after a normal exclusion.
+            return
+        status, withdrawn = "failed", True
+        fail(f"No work prompt was typed in {pane}: {reason}. The transfer is taken back.", EXIT["record_failed"])
+
     try:
         attempts.save(data, "recorded")
         if on_core:
@@ -4065,6 +4152,8 @@ def transfer(opts, found, me, workspace, own_harness, saved, old_record, if_open
         status = "unknown"
         ok, why = send_second(pane, prompt, harness, sid, pin, lambda: attempts.save(data, "sending", resend=True))
         status = "delivered" if ok else "unknown"
+        if not ok and why.startswith((NOT_TYPED, NOT_STARTED)):
+            take_back(why)
         if ok:
             # Budget the initial checks and close, sender exit, and each bounded watchdog try.
             retry = CLOSE_TRIES * (20 + 30 + REMOVE_SECONDS + 20 + CLOSE_PAUSE) if can_stop else 0
@@ -4082,23 +4171,31 @@ def transfer(opts, found, me, workspace, own_harness, saved, old_record, if_open
         print(f"work delivered: new pane {pane} {name}, record {record_file}.{question_note}", flush=True)
     except OSError as exc:
         why = why or str(exc)
+        if status == "failed":
+            take_back(why)
         failure = {"unknown": "delivery_unconfirmed", "delivered": "close_failed", "failed": "send_failed"}
         fail(f"Cannot complete delivery record during handoff to {pane}: {exc}", EXIT[failure[status]])
     except BaseException as exc:
         why = why or str(exc) or type(exc).__name__
+        if status == "failed" and not withdrawn:
+            take_back(why)
         raise
     finally:
         if not finish_attempt(data, status, why):
             outcome = None
         if outcome is None or not kept:
             abort_watchdog(watch)
-        if outcome is None:
+        if withdrawn:
+            undo()
+        elif outcome is None:
             print(f"No close authorized for {me}. Use --reconcile --attempt {data['attempt']}. "
                   f"Inspect {pane} and {record_file}; never repeat an uncertain send. "
                   f"Only {pane} owns the work.", flush=True)
 
     if outcome is None:
         fail("Delivery succeeded but the outcome write is unconfirmed. Inspect the journal.", EXIT["close_failed"])
+    if not on_core:
+        clear_handoff_tag(data, pane, name)  # Only now: until the delivery the tag binds the work to the process.
     try:
         verify_caller(on_core, me, workspace, old_record, saved, retired=on_core, excluded=True)
     except CallerGone as exc:

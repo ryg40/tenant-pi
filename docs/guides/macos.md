@@ -1,8 +1,17 @@
 # macOS guide for Apple silicon
 
-Scope: Apple silicon (arm64). macOS stays **Not qualified**.
-This is an adaptation of [INSTALL.md](../../INSTALL.md), not a second procedure.
-Follow its steps in order. Use the differences here at the named step.
+This guide says what differs from [INSTALL.md](../../INSTALL.md) on a Mac with Apple silicon (arm64). macOS stays **Not qualified**.
+
+Follow the steps of INSTALL.md in order, and use the differences here at the named step:
+
+1. [Git, Node and Python](#git-node-and-python): route 1 with Homebrew, or route 2 for one user without administrator rights.
+2. [Clone the kit and install Pi](#clone-the-kit-and-install-pi).
+3. [Run install.sh](#run-installsh), and check the order of `PATH`.
+4. [Optional modules](#optional-modules), then [the first start](#first-start).
+
+To maintain the kit, see [the Mac check of a commit](#mac-check-of-a-commit-before-its-merge).
+
+## Status labels
 
 No live stage or module is `ready`. Use the setup labels:
 
@@ -76,7 +85,7 @@ Check the formula for your macOS version before installing. A bottle listing doe
 
 ## Prerequisites
 
-Follow [the prerequisites](../../INSTALL.md#prerequisites) with the adaptations below.
+On a Mac, do the steps below in place of the Debian steps of [the prerequisites](../../INSTALL.md#prerequisites). Clone the kit and install Pi only [where this section says so](#clone-the-kit-and-install-pi).
 
 Warning: installation commands change the machine. Review each command before running it.
 
@@ -86,14 +95,13 @@ Choose one route. Route 1 needs Homebrew. Route 2 is for a standard user without
 
 #### Route 1: Homebrew
 
-Install Git, Python and Node 24, and add their PATH line to `~/.zshenv`:
+Use Homebrew's installation instructions first if `brew` is missing. Then install Git, Python and Node 24, and add their PATH line to `~/.zshenv`:
 
 ```sh
 brew install git python@3.12 node@24
 echo 'export PATH="/opt/homebrew/opt/node@24/bin:/opt/homebrew/opt/python@3.12/libexec/bin:/opt/homebrew/bin:$PATH"' >> "$HOME/.zshenv"
 ```
 
-Use Homebrew's installation instructions first if `brew` is missing.
 The Python path makes `python3` select this formula rather than the system Python.
 `node@24` is keg-only, so its explicit `PATH` line matters.
 
@@ -118,14 +126,14 @@ Each tool goes into your home folder. Each download has a pinned checksum or a c
 
 3. Install uv 0.14.0 of Astral from its GitHub release. The pinned line is the line of the archive in the file `sha256.sum` of the release. Route 2 uses its own uv, also when another user has one.
 
+   Run the lines one at a time. The second line must print `uv-aarch64-apple-darwin.tar.gz: OK`. Stop at any other output.
+
    ```sh
    curl -fsSLO https://github.com/astral-sh/uv/releases/download/0.14.0/uv-aarch64-apple-darwin.tar.gz
    echo '9f29a3f22aff771cb5695eb5e3f77e359177e6d09ea0278b0aa3928ec6b63fb1  uv-aarch64-apple-darwin.tar.gz' | shasum -a 256 -c
    tar -xzf uv-aarch64-apple-darwin.tar.gz
    install -m 755 uv-aarch64-apple-darwin/uv uv-aarch64-apple-darwin/uvx "$HOME/.local/bin/"
    ```
-
-   The check must print `uv-aarch64-apple-darwin.tar.gz: OK`. Stop at any other output.
 
 4. Install Python 3.12 with uv:
 
@@ -137,13 +145,15 @@ Each tool goes into your home folder. Each download has a pinned checksum or a c
 
 5. Install nvm 0.40.8 of the `nvm-sh` project from its GitHub tag. The pinned line is the SHA-256 of `install.sh` at the tag `v0.40.8`.
 
+   Run the lines one at a time. The second line must print `install.sh: OK`. Stop at any other output.
+
    ```sh
    curl -fsSLO https://raw.githubusercontent.com/nvm-sh/nvm/v0.40.8/install.sh
    echo '48a0eee9a60e07422dce0eb5774754c83889570ca1ee2566c516acbe8af03a9e  install.sh' | shasum -a 256 -c
    PROFILE=/dev/null bash install.sh
    ```
 
-   The check must print `install.sh: OK`. The script installs nvm into `~/.nvm` from the same tag. With `PROFILE=/dev/null`, it edits no startup file; step 7 writes the lines.
+   The script installs nvm into `~/.nvm` from the same tag. With `PROFILE=/dev/null`, it edits no startup file; step 7 writes the lines.
 
 6. Install Node 24 with nvm:
 
@@ -193,11 +203,10 @@ Each tool goes into your home folder. Each download has a pinned checksum or a c
 
 Warning: a global install can replace the `pi` command that other profiles use.
 
-Use the npm command in [the prerequisites](../../INSTALL.md#prerequisites).
-Put `--prefix "$HOME/.npm-global"` before `--` for a separate install.
-Run the command from `"$HOME/tenant-pi"`.
-If you use that prefix, put the line `export PATH="$HOME/.npm-global/bin:$PATH"` into `~/.zshenv` above its `~/.local/bin` line, and open a new shell before the version check.
+For a separate install, put `--prefix "$HOME/.npm-tenant-pi"` before the `--` of the npm command. The folder must not hold a Pi yet, because the install replaces it; else choose another name.
 Do not run npm with `sudo`.
+Run the npm command of [Install Pi](../../INSTALL.md#install-pi) from `"$HOME/tenant-pi"`.
+If you use a prefix, put the line `export PATH="$HOME/.npm-tenant-pi/bin:$PATH"`, with your prefix, into `~/.zshenv` above its `~/.local/bin` line, and open a new shell before the version check.
 Then run `python3 scripts/check_runtime.py`.
 
 ## Run install.sh
@@ -209,7 +218,7 @@ The kit edits the selected shell startup file after approval.
 With `--shell none`, it leaves that file alone. It also leaves all launchers and aliases alone.
 With `--shell zsh`, the kit manages [aliases](../../INSTALL.md#default-commands) for `pi`, `pi-core` and the profile name.
 The installer links the kit launcher and the commands of the modules, such as `servr` and `okknow`, into `~/.local/bin`. Open a new shell to load the aliases.
-Then check the order of [the PATH rule](#the-path-rule). Each command must print the path `~/.local/bin/pi` of your home:
+Then, with `--shell zsh`, check the order of [the PATH rule](#the-path-rule). Each command must print the path `~/.local/bin/pi` of your home:
 
 ```sh
 whence -p pi
@@ -237,7 +246,7 @@ The installation and the loading of the extension in Pi were checked on a Mac wi
 
 Warning: The upgrade examples below turn off AWS modules that the kit installed. Include each AWS module you want to keep in `--with`. Keep `aws-core` for the AWS MCP server.
 
-Install the module into an existing profile in zsh:
+When the profile still has the old MCP adapter, first follow [Review the servers first](modules.md#review-the-servers-first). Then install the module into an existing profile in zsh:
 
 ```zsh
 ./install.sh --upgrade main --shell zsh --with computer-use-macos
@@ -250,6 +259,8 @@ export OKKNOW_ORIGIN='https://ok.example.com'
 export OPENKNOWLEDGE_USERNAME='<user>'
 export OPENKNOWLEDGE_PASSWORD='<password>'
 ```
+
+When the profile still has the old MCP adapter, first follow [Review the servers first](modules.md#review-the-servers-first).
 
 ```sh
 ./install.sh --upgrade main --with okknow
@@ -298,7 +309,7 @@ The scan hook uses [scripts/scan.sh](../../scripts/scan.sh); see [secret handlin
 The script runs only the Betterleaks binary at the version that it pins.
 The scan starts no container and no virtual machine.
 
-Choose one of two routes: the release archive or the Homebrew cask. Run each step in zsh.
+Choose one of two routes: the release archive or the Homebrew cask. Route 1 checks the pinned checksum; the cask has no pinned checksum in this kit. Run each step in zsh.
 
 #### Route 1: the release archive
 
@@ -338,7 +349,6 @@ Not verified: macOS Gatekeeper accepts the binary without a prompt.
    The command must print `1.9.0`. Another version stops the scan. Then use route 1.
 
 Not verified: the version that the cask installs, and the output of `betterleaks-v1 version`.
-The cask has no pinned checksum in this kit. Route 1 checks the pinned checksum.
 
 #### Check the scan
 
@@ -415,7 +425,9 @@ The steps stop at the `timeout-minutes` of the macOS job, or after 60 minutes wh
 The log is `check.log` in the `--out` folder, or in a new temporary folder that the command names. A passed run removes its folder on the Mac unless you give `--keep`. When only this removal fails, the exit code stays 0, because the code is the proof of the check.
 
 A failed or broken run also keeps its run folder on the Mac. A run folder of the kit holds about 1 GB, one of the app about 8 GB.
-When a run folder stays, the last line of the output names it after `run folder kept:`. To remove it, run this command on the Mac with the name from that line:
+When a run folder stays, the last line of the output names it after `run folder kept:`. To remove it, run this command on the Mac with the name from that line.
+
+Warning: Check the folder name before you run the command.
 
 ```sh
 rm -rf ~/.cache/tenant-pi/ci/<run folder>
@@ -423,11 +435,11 @@ rm -rf ~/.cache/tenant-pi/ci/<run folder>
 
 If `rm` reports a permission error, run `chmod -R u+w` on the folder, then run `rm` again.
 
-Warning: Check the folder name before you run the command.
-
 ### The GitHub macOS jobs before a public push
 
-The same command runs the macOS job of a GitHub workflow for a commit that is not public yet. `--job` selects the job, and `--repo` names the checkout that holds the commit:
+The same command runs the macOS job of a GitHub workflow for a commit that is not public yet. `--job` selects the job, and `--repo` names the checkout that holds the commit.
+
+The Mac needs Apple silicon, the Xcode command line tools, and `git` and `uv` from Homebrew. The app also needs Xcode. The computer that starts the command needs PyYAML for the app.
 
 | `--job` | Commit | Workflow file at the commit |
 | --- | --- | --- |
@@ -439,7 +451,6 @@ The same command runs the macOS job of a GitHub workflow for a commit that is no
 python3 scripts/mac_check.py --job <job> --repo <checkout> --ref <commit>
 ```
 
-The Mac needs Apple silicon, the Xcode command line tools, and `git` and `uv` from Homebrew. The app also needs Xcode. The computer that starts the command needs PyYAML for the app.
 The command runs each `run` step of the macOS job word for word. Stand-ins in the run folder replace the setup actions and the Node, Python and Git of the GitHub image. It stops with exit code 2 at an action, a run default or a condition that it does not know. It does not evaluate a job condition on the repository or the push event.
 The output lists the differences to GitHub. For example, the native form of the screenshot test of the app takes the focus of the desktop, so it runs without a window.
 

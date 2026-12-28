@@ -1,18 +1,53 @@
 {
-  "comment": "The contract of the scripts of this skill: the exit codes of ask.py, spawn.py, watch.py, delegate.py, handoff.py, free_review.py, role_set.py and (in the full edition) the agy auto-approval helper and the agy skip-permissions switch with a short meaning, the marker lines of ask.py (on exit 3 or 4, and on exit 2 for a refusal by the handoff guard, a line that starts with not_sent_line_prefix: the prompt was not sent; on exit 4, a line that starts with blocked_line_prefix: the prompt was sent, then the target stopped on a question or an approval), and the backend refusal codes of each script. ask.py, spawn.py, watch.py, delegate.py, handoff.py, free_review.py, role_set.py, the agy auto-approval helper (full edition), the agy skip-permissions switch (full edition) and the herdr-watch extension read this file. The roles are in roles.json. The tables in SKILL.md and SPAWN.md tell an agent what to do for each code.",
+  "comment": "The contract of the scripts of this skill: the exit codes of ask.py, spawn.py, watch.py, delegate.py, handoff.py, free_review.py, role_set.py and (in the full edition) the agy auto-approval helper and the agy skip-permissions switch with a short meaning, the marker lines of ask.py (on exit 3 or 4, and on exit 2 for a refusal by the handoff guard, a line that starts with not_sent_line_prefix: the prompt was not sent; on exit 4, a line that starts with blocked_line_prefix: the prompt was sent, then the target stopped on a question or an approval), and the backend refusal codes of each script. ask.py, spawn.py, watch.py, delegate.py, handoff.py, free_review.py, role_set.py, the agy auto-approval helper (full edition), the agy skip-permissions switch (full edition) and the herdr-watch extension read this file. The roles are in roles.json. The `next` texts of ask.py and the tables in SPAWN.md tell an agent what to do for each code.",
   "ask": {
+    "comment": "ask.py prints the text `next`, or the `next_<case>` that applies, as a line `next: ...` for each exit. {pane} is the address of the target, with the --timeout and --max-chars of the call. A text never permits a second send of a prompt that can be delivered.",
     "exit": {
-      "reply": { "code": 0, "meaning": "reply" },
-      "error": { "code": 1, "meaning": "error, read the stderr file" },
-      "usage": { "code": 2, "meaning": "usage error or bad target, nothing sent" },
-      "busy": { "code": 3, "meaning": "busy, the pane works on another turn, nothing sent" },
-      "blocked": { "code": 4, "meaning": "blocked on a question, read the screen" },
-      "no_turn": { "code": 5, "meaning": "no turn started, read the screen", "handoff_hold": "draft hold or send timeout", "handoff_not_delivered": "not delivered: only a local command came" },
-      "api_error": { "code": 6, "meaning": "API error, the transcript holds no other reply" },
-      "timeout": { "code": 124, "meaning": "timeout, the pane still works" }
+      "reply": {
+        "code": 0, "meaning": "reply",
+        "next": "use the reply and continue the task of the user.",
+        "next_api_error": "the text below is the last assistant message that the agent wrote after the prompt, not a final reply. Check what the agent did before you use it.",
+        "next_earlier": "the text below is from an earlier turn, not an answer to this prompt. Read the screen. Do not send the prompt again before you know why.",
+        "next_unknown": "the turn of the text below is unknown: it can be from before your last prompt. Read the screen, and use the text only when it answers that prompt. Do not send the prompt again before you know why.",
+        "next_no_new_reply": "the agent wrote no new reply. Read the screen tail below. Do not send the prompt again before you know why.",
+        "next_no_transcript": "ask.py cannot read the reply: read the screen tail below, and tell the user. Do not send the prompt again before you know why. Possible causes: the Herdr integration of the harness is missing, the pane runs without HERDR_SOCKET_PATH, or the transcript file does not exist yet."
+      },
+      "error": {
+        "code": 1, "meaning": "error, read the stderr file",
+        "next": "nothing was sent. When the message names a wrong input, correct it and run the command again. Else report the message to the user.",
+        "next_sent": "the prompt can be delivered. Read the screen of the pane and tell the user. Do not send the prompt again before you know why.",
+        "next_wait": "this run sends nothing, and an earlier prompt can be delivered. When the message names a wrong input, correct it and wait again. Else read the screen of the pane and tell the user. Do not send the prompt again before you know why."
+      },
+      "usage": {
+        "code": 2, "meaning": "usage error or bad target, nothing sent",
+        "next": "nothing was sent. When the message names a wrong input, correct it and run the command again. When it names a handoff or the backend, send nothing and report the message to the user.",
+        "next_sent": "the delivery is not known. Read the screen of the pane. Do not send the prompt again before you know why.",
+        "next_wait": "this run sends nothing, and an earlier prompt can be delivered. When the message names a wrong input, correct it and wait again. Else read the screen of the pane and tell the user. Do not send the prompt again before you know why."
+      },
+      "busy": {
+        "code": 3, "meaning": "busy, the pane works on another turn, nothing sent",
+        "next": "wait with `ask.py {pane} --wait-only`, then send the prompt, or ask the user before you interrupt the target. In Pi: `herdr_watch_start` with `wait_only: true` and no prompt; after its notification, `herdr_watch_start` with the prompt."
+      },
+      "blocked": {
+        "code": 4, "meaning": "blocked on a question, read the screen",
+        "next": "show the screen text to the user. Do not answer it yourself."
+      },
+      "no_turn": { "code": 5, "meaning": "no turn started, read the screen",
+        "next": "read the screen. The prompt can still be in its input. Do not send the prompt again before you know why.",
+        "handoff_hold": "draft hold or send timeout", "handoff_not_delivered": "not delivered: only a local command came",
+        "handoff_not_typed": "nothing was typed" },
+      "api_error": {
+        "code": 6, "meaning": "API error, the transcript holds no other reply",
+        "next": "read the commit of the agent for its record. Send the task again only in a new pane."
+      },
+      "timeout": {
+        "code": 124, "meaning": "timeout, the pane still works",
+        "next": "do not send the prompt again: the target still works on it. Wait with `ask.py {pane} --wait-only`. In Pi: `herdr_watch_start` with `wait_only: true` and no prompt."
+      }
     },
     "no_new_reply_line": "NO NEW REPLY in the transcript",
     "no_transcript_line": "NO TRANSCRIPT PATH from Herdr for this pane",
+    "unreadable_transcript_line": "THE TRANSCRIPT CANNOT BE READ",
     "api_error_note": "note: reply was an API error",
     "no_block_note": "note: no result block; the pane may not be done. Read the screen.",
     "not_sent_line_prefix": "NOT SENT:",
@@ -28,7 +63,23 @@
     },
     "started_line_prefix": "spawn.py started pane: "
   },
+  "move": {
+    "exit": {
+      "moved": { "code": 0, "meaning": "the plan is printed, or (--go) the new terminal runs the session" },
+      "failed": { "code": 1, "meaning": "the old process ended and no new terminal runs; the output gives the command that resumes the session" },
+      "refused": { "code": 2, "meaning": "usage error, the backend refusal, or a refused pane or space; nothing was changed" },
+      "still_runs": { "code": 3, "meaning": "the old process did not end in 20 seconds after SIGTERM; no new terminal was started" },
+      "unproven": { "code": 4, "meaning": "the old process ended and a new terminal runs, but it did not show the session (for example a startup question); read it, and resume by hand only when no agent runs there" },
+      "unknown": { "code": 5, "meaning": "the old process ended and `hc run` gave no answer that proves a start or a refusal, or herdr-core does not know the new terminal any more: it is not known whether a new terminal runs. Check `hc ls` first; resume by hand only when no such terminal is there" },
+      "incomplete": { "code": 6, "meaning": "the new terminal runs the session, but its pane record could not be written; the old record stays. The output gives the command that writes the record, or names what could not be read; do not resume the session a second time" }
+    }
+  },
   "watch": {
+    "self_ending_card": {
+      "comment": "A permission card that Claude Code refuses by itself after the time in its line. watch.py waits on for that time plus grace_seconds, presses no key, and ends with exit 4 only when the pane is still blocked then. box is a regular expression for the end of the screen, seen in Claude Code 2.1.358: the line, directly below it the question, its options and the key hint. Its groups are the minutes and the seconds. Any other screen ends the wait at once.",
+      "box": "^ ?\\u26a0\\s+Claude\\s+Code\\s+will\\s+automatically\\s+block\\s+this\\s+request\\s+in\\s+(?:(\\d{1,2}):)?(\\d{1,2})s?,\\s+to\\s+avoid\\s+holding\\s+up\\s+an\\s+unattended\\s+session\\s+Do you want to proceed\\?[ \\t]*\\n[ \\t]*(?:\\u276f )?1\\. Yes[ \\t]*\\n(?:[ \\t]*(?:\\u276f )?\\d\\. .*\\n| {5,}\\S.*\\n| *\\u2191 \\d+ more lines[ \\t]*\\n|[ \\t]*\\n)*.*[Ee]sc to cancel.*\\s*\\Z",
+      "grace_seconds": 30
+    },
     "review": {
       "comment": "The whole value of --reviews and of --round (watch.py --register, delegate.py, the Pi tools): one commit, range, task key or pane address. A regular expression that Python and JavaScript read the same.",
       "reviews": "(?=.{1,200}$)[A-Za-z0-9_@][A-Za-z0-9_@/{}^~+-]*(?:\\.[A-Za-z0-9_@/{}^~+-]+)*(?:\\.{2,3}[A-Za-z0-9_@][A-Za-z0-9_@/{}^~+-]*(?:\\.[A-Za-z0-9_@/{}^~+-]+)*)?",
@@ -62,18 +113,24 @@
       "spawn_failed": { "code": 3, "meaning": "launch timed out, spawn.py failed, or the candidate could not be verified" },
       "startup_question": { "code": 4, "meaning": "startup question; roll back the verified candidate" },
       "not_accepted": { "code": 5, "meaning": "no fresh acceptance; roll back the verified candidate" },
-      "record_failed": { "code": 6, "meaning": "could not save the attempt, complete exclusion or commit acceptance; inspect rollback and restoration before proceeding" },
+      "record_failed": { "code": 6, "meaning": "could not save the attempt, complete exclusion or commit acceptance, or on Herdr 1 a step failed before the work prompt was typed; inspect rollback and restoration before proceeding" },
       "send_failed": { "code": 7, "meaning": "local failure after publication or unreadable marker; check commitment with --reconcile, never repeat the prompt" },
       "close_failed": { "code": 8, "meaning": "old pane kept for job or question recovery, or closure unconfirmed after delivery or during --adopt. Inspect successor and journal; do not retry the send" },
       "jobs_running": { "code": 9, "meaning": "job scan unknown or unsupported, or jobs remain after --job-wait; nothing started" },
       "task_role": { "code": 10, "meaning": "--check-caller: the calling pane has a task role (worker, reviewer, researcher or scout); stop without running any handoff step" },
       "delivery_unconfirmed": { "code": 11, "meaning": "no work receipt; the successor owns the work. Use --reconcile. Only that successor may use --adopt --attempt ID for an unknown send. Adoption requires herdr-core and both verified terminal generations. Never repeat the prompt" }
     },
-    "pending_exit": { "spawn": 2, "init": 1, "close": 1, "handoff": 2, "ask": 2, "role_set": 2, "free_review": 1, "auto_approve": 2, "agy_skip": 2, "watch": 5, "duty": 2 },
+    "pending_exit": { "spawn": 2, "init": 1, "close": 1, "handoff": 2, "ask": 2, "role_set": 2, "free_review": 1, "auto_approve": 2, "agy_skip": 2, "watch": 5, "duty": 2, "move": 2 },
     "cleanup": "After delivery or adoption, one cleanup row per attempt: finished (terminal ended), removed (verified absence), or failed (identity, removal or timeout). Until then --reconcile shows requested for an acknowledged request, otherwise unknown. --collect reports failure or missing proof until 7 days past the cleanup deadline. Missing proof triggers a warning 30 seconds after delivery, plus the job limit with listed jobs. Older attempts and adoptions use the cleanup deadline. The process that verifies the end writes the row.",
     "pending_meaning": "retired caller: stop. Pending candidate: wait for work. Unverified handoff: stop and inspect --reconcile",
     "accepted_marker": "HANDOFF-ACCEPTED",
     "retired_role": "retired-coordinator"
+  },
+  "state_card": {
+    "exit": {
+      "done": { "code": 0, "meaning": "the card is printed, also when it says that a source was not read" },
+      "usage": { "code": 2, "meaning": "usage error, a refused input file, or no pane of the Herdr app: no card" }
+    }
   },
   "free_review": {
     "comment": "free_review.py: the advisory free reviewer beside the main reviewer, and its ledger. Each exit of run, task and record except a usage error is 0: the free review is no part of the merge gate.",
@@ -133,8 +190,8 @@
     "input_fields": ["origin", "promptSource", "toolUseResult", "sourceToolUseID", "isCompactSummary", "isVisibleInTranscriptOnly", "isSidechain"]
   },
   "backend": {
-    "comment": "Each script selects its backend before any terminal action. herdr1: Herdr 1 (`herdr`). core: herdr-core (`herdr-core` or `hc`) with the Herdr app; spawn.py (hc run), init.py, panes.py, ask.py, last-reply.py, close.py, handoff.py, delegate.py, the agy auto-approval helper (full edition), the agy skip-permissions switch (full edition) and watch.py --blocked are ported to it, in a terminal with the labels herdr.space and herdr.tab. With no HC_TERMINAL_ID the backend is herdr1. Else each candidate must be live and an ancestor of the calling process; when both are valid, the candidate with the nearer root (the inner one) wins; equal roots or neither: refuse. On a refusal, each script does nothing and exits with its code below. A ported script on a core terminal without these labels also refuses with its code.",
+    "comment": "Each script selects its backend before any terminal action. herdr1: Herdr 1 (`herdr`). core: herdr-core (`herdr-core` or `hc`) with the Herdr app; spawn.py (hc run), init.py, panes.py, ask.py, last-reply.py, close.py, handoff.py, delegate.py, move.py, the agy auto-approval helper (full edition), the agy skip-permissions switch (full edition) and watch.py --blocked are ported to it, in a terminal with the labels herdr.space and herdr.tab. With no HC_TERMINAL_ID the backend is herdr1. Else each candidate must be live and an ancestor of the calling process; when both are valid, the candidate with the nearer root (the inner one) wins; equal roots or neither: refuse. On a refusal, each script does nothing and exits with its code below. A ported script on a core terminal without these labels also refuses with its code.",
     "names": ["herdr1", "core"],
-    "refusal_exit": { "ask": 2, "spawn": 2, "handoff": 2, "init": 1, "panes": 1, "close": 1, "last-reply": 1, "role_set": 2, "delegate": 2, "watch": 2, "free_review": 2, "auto_approve": 2, "agy_skip": 2, "duty": 2 }
+    "refusal_exit": { "ask": 2, "spawn": 2, "handoff": 2, "init": 1, "panes": 1, "close": 1, "last-reply": 1, "role_set": 2, "delegate": 2, "watch": 2, "free_review": 2, "auto_approve": 2, "agy_skip": 2, "duty": 2, "state_card": 2, "move": 2 }
   }
 }

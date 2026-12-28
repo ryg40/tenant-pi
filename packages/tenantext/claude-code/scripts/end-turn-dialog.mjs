@@ -18,7 +18,8 @@ function sharedModule() {
 
 // A negative answer is reliable only between this stop's final reply and the actual prompt.
 // Tool results and Stop feedback also have the user role. Missing evidence means no block.
-function turnHistory({ transcript_path, last_assistant_message, prompt_id }) {
+// With `afterDialog`, a question of this turn does not count: a malformed report comes back also after a dialog.
+function turnHistory({ transcript_path, last_assistant_message, prompt_id }, afterDialog = false) {
   let fd;
   try {
     fd = openSync(transcript_path, "r");
@@ -34,7 +35,7 @@ function turnHistory({ transcript_path, last_assistant_message, prompt_id }) {
       const parts = entry.message?.content;
       if (entry.type === "assistant") {
         if (!Array.isArray(parts)) return "uncertain";
-        if (parts.some(p => p.type === "tool_use" && p.name === "AskUserQuestion")) return "asked";
+        if (!afterDialog && parts.some(p => p.type === "tool_use" && p.name === "AskUserQuestion")) return "asked";
         if (!sawReply) {
           const texts = parts.filter(p => p.type === "text").map(p => p.text);
           if (!texts.includes(last_assistant_message) && texts.join("") !== last_assistant_message) return "uncertain";
@@ -99,11 +100,16 @@ export function transcriptGoal(transcript_path) {
 process.once("message", async input => {
   const file = sharedModule();
   if (!file) return;
-  const { enabled, dialogRows, quiet, quietForGoal, reminder } = await import(pathToFileURL(file).href);
+  const { correction, enabled, dialogRows, malformed, quiet, quietForGoal, reminder } = await import(pathToFileURL(file).href);
+  const cause = malformed(input.last_assistant_message);
   const rows = dialogRows(input.last_assistant_message, { coordinator: true, sentBack: false, dialog: "none" });
-  if (!rows.length || quiet(rows) || !await enabled("claude")) return;
-  if (await quietForGoal(() => transcriptGoal(input.transcript_path))) return;
-  if (turnHistory(input) !== "clear") return;
+  if (!cause && (!rows.length || quiet(rows)) || !await enabled("claude")) return;
+  if (!cause && await quietForGoal(() => transcriptGoal(input.transcript_path))) return;
+  // The Stop hooks run at the same time. While goal-carry.mjs orders the handoff or the handoff runs, the questions go
+  // into the handoff file: no dialog reminder then.
+  try { if (await (await import("./context-limit.mjs")).handoffPending(input)) return; } catch { /* No check. */ }
+  if (turnHistory(input, !!cause) !== "clear") return;
+  if (cause) return void process.send(correction(cause));
   // An identical earlier reply can match before Claude Code flushes a dismissal.
   await delay(100);
   if (turnHistory(input) === "clear") process.send(reminder(rows, "AskUserQuestion"));

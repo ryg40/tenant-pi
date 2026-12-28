@@ -118,7 +118,7 @@ export function sandbox(t, { base = "", mode = "shadow", approved = null, cli = 
 
 /**
  * A fake decider on `host` (loopback by default). `/health` answers 200. `/v1/systemone` waits `delayMs`, then answers
- * `reply(body)` as `{status, json}`. It records each question body; no request data goes into a
+ * `reply(body, authorization)` as `{status, json}`. It records each question body; no request data goes into a
  * response header.
  */
 export async function fakeDecider(t, { delayMs = 0, reply, host = "127.0.0.1" } = {}) {
@@ -140,7 +140,7 @@ export async function fakeDecider(t, { delayMs = 0, reply, host = "127.0.0.1" } 
 			const timer = setTimeout(() => {
 				timers.delete(timer);
 				if (response.destroyed) return;
-				const answer = reply ? reply(body) : { status: 200, json: {} };
+				const answer = reply ? reply(body, request.headers.authorization) : { status: 200, json: {} };
 				response.writeHead(answer.status, { "Content-Type": "application/json" });
 				response.end(JSON.stringify(answer.json ?? {}));
 			}, delayMs);

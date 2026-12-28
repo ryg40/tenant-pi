@@ -528,6 +528,10 @@ try:
     agent_mail_link = home / '.local/bin/agent_mail.py'
     herdr_role_set_script = kit / 'packages/tenantext/skills/herdr/scripts/role_set.py'
     herdr_role_set_link = home / '.local/bin/herdr-role-set'
+    herdr_place_script = kit / 'packages/tenantext/skills/herdr/scripts/place.py'
+    herdr_place_link = home / '.local/bin/herdr-place'
+    herdr_cli_links = {link: script for link, script in ((herdr_role_set_link, herdr_role_set_script),
+                                                         (herdr_place_link, herdr_place_script)) if script.is_file()}
     # The Pi commands of the herdr skill: Pi names a prompt after its file, so each command gets a link under its plain
     # name and one under the name of the Claude Code plugin, tenantext:<command>. Pi loads one prompt for each real file,
     # so the plain name links to the file of the skill and the plugin name to the copy in shared/commands, which a Pi-only
@@ -535,7 +539,7 @@ try:
     herdr_prompt_links = {profile / 'prompts' / (prefix + command + '.md'): kit / 'packages/tenantext' / folder / (command + '.md')
                           for command in ('handoff_coordinator', 'spawn_agent', 'free-review')
                           for prefix, folder in (('', 'skills/herdr/commands'), ('tenantext:', 'shared/commands'))}
-    herdr_link_targets = {herdr_role_set_link: herdr_role_set_script, **herdr_prompt_links}
+    herdr_link_targets = {**herdr_cli_links, **herdr_prompt_links}
     choice = os.environ['runtime_choice']
     runtime = Path(os.environ['runtime'])
     tenantext_package = kit / 'packages/tenantext'
@@ -562,7 +566,7 @@ try:
         or links_to(confluence_link, confluence_script)
         or links_to(agent_mail_link, agent_mail_copy / 'agent_mail.py')
         or links_to(walkr_link, kit / 'packages/walkr/src/walkr-compare.js')
-        or herdr_role_set_script.is_file() and links_to(herdr_role_set_link, herdr_role_set_script)) else []
+        or any(links_to(link, script) for link, script in herdr_cli_links.items())) else []
     # Only the first argument is an option of the launcher. --setup opens the installer of this kit for this profile;
     # the upgrade reads the runtime from the launcher. Without a later --shell, it passes the shell of this run, so the
     # screen opens with no shell question. --help or -h prints the kit part, and the help of the runtime follows.
@@ -915,9 +919,8 @@ esac'''
             print('alias: none (shell setup disabled)\nstartup: none')
         if shutil.which('herdr'):
             print('herdr: Pi integration in ' + str(profile / 'extensions'))
-        if herdr_role_set_script.is_file():
-            print('herdr: CLI link ' + str(herdr_role_set_link)
-                  + (' (' + herdr_link_state(herdr_role_set_link) + ')' if herdr_link_state(herdr_role_set_link) else ''))
+        for link in herdr_cli_links:
+            print('herdr: CLI link ' + str(link) + (' (' + herdr_link_state(link) + ')' if herdr_link_state(link) else ''))
         if herdr_prompts_state():
             print('herdr: Pi command links (' + herdr_prompts_state() + ')')
         else:
@@ -1156,7 +1159,7 @@ esac'''
             agent_mail_link.symlink_to(agent_mail_copy / 'agent_mail.py')
             print('agent-mail: ' + str(agent_mail_link))
     elif action == 'herdr-links':
-        links = [(herdr_role_set_link, herdr_role_set_script)] if herdr_role_set_script.is_file() else []
+        links = list(herdr_cli_links.items())
         if herdr_prompts_state():
             print(herdr_prompts_state(), file=sys.stderr)
         else:
@@ -1389,7 +1392,7 @@ if command -v herdr >/dev/null 2>&1; then
 else
   echo "herdr:   no herdr command on PATH, so no Herdr Pi integration"
 fi
-# The links of the herdr skill: herdr-role-set (the Start helper of the Herdr app) and the Pi commands of the profile.
+# The links of the herdr skill: herdr-role-set (the Start helper of the Herdr app), herdr-place (the machine for a new space) and the Pi commands of the profile.
 herdr_links_failed=no
 helper herdr-links || herdr_links_failed=yes
 # The three Pi package links of packages/tenantext for the Claude Code status line and package checks.
@@ -1638,7 +1641,7 @@ if [ "$okknow_failed" = yes ]; then
   exit 1
 fi
 if [ "$herdr_links_failed" = yes ]; then
-  echo 'install: the herdr links (herdr-role-set and the Pi commands) failed; the profile and the alias are in place' >&2
+  echo 'install: the herdr links (herdr-role-set, herdr-place and the Pi commands) failed; the profile and the alias are in place' >&2
   exit 1
 fi
 if [ "$tenantext_links_failed" = yes ]; then

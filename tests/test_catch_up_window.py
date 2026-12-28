@@ -35,6 +35,24 @@ class WindowTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0)
         self.assertEqual(result.stdout.split()[0], START)
 
+    @full_edition
+    def test_a_pasted_agent_message_is_no_word_of_the_owner_and_words_beside_it_are(self):
+        def paste(text, mark="1aaf"):
+            return f'<pasted_content id="{mark}">\n{text}\n</pasted_content id="{mark}">'
+        agent = '<hc from="t2 demo-worker-1">Done.\nSee the result.</hc>'
+        for case, content, start in (
+                ("one agent message", f"\n\n{paste(agent)}\n", START),
+                ("two blocks of agent messages", paste(agent) + "\n" + paste(f"{agent}\n{agent}", "2bbf"), START),
+                ("words after the block", paste(agent) + "\nGo on with this", LATER),
+                ("words between two messages in the block", paste(f"{agent}\nGo on\n{agent}"), LATER),
+                ("a paste of other text", paste("The build log"), LATER)):
+            with self.subTest(case=case):
+                prompt = {"type": "user", "origin": {"kind": "human"}, "timestamp": START,
+                          "message": {"role": "user", "content": "Check the build"}}
+                pasted = {**prompt, "timestamp": LATER, "message": {"role": "user", "content": content}}
+                result = self.run_window("claude", prompt, pasted)
+                self.assertEqual((result.returncode, result.stdout.split()[0]), (0, start), result.stderr)
+
     def test_task_notification_after_typed_prompt(self):
         prompt = {"type": "message", "timestamp": START,
                   "message": {"role": "user", "content": [{"type": "text", "text": "Check the build"}]}}

@@ -1,6 +1,7 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { goalWaits } from "../goal/index.ts";
-import { dialogRows, enabled, quiet, quietForGoal, reminder } from "../next-prompt/dialog.ts";
+import { handoffPending } from "../goal/limit.ts";
+import { correction, dialogRows, enabled, malformed, quiet, quietForGoal, reminder } from "../next-prompt/dialog.ts";
 import { finalAssistantText } from "../next-prompt/report.ts";
 
 const TOOL = "ask_user_question";
@@ -29,9 +30,15 @@ export default function endTurnDialog(pi: ExtensionAPI): void {
     if (ctx.mode !== "tui" || !ctx.hasUI || event.outcome !== "completed" || !pi.getActiveTools().includes(TOOL)) return;
     const text = finalAssistantText(ctx.sessionManager.getBranch());
     if (!text) return;
+    // A malformed report comes back once, also after a dialog and while a goal waits: it asks the owner nothing.
+    const cause = pending ? undefined : malformed(text);
     const rows = dialogRows(text, { coordinator: true, sentBack: !!pending, dialog: asked ? "asked" : "none" });
-    if (!rows.length || quiet(rows) || !await enabled("pi") || await quietForGoal(() => goalWaits(ctx)) || ctx.hasPendingMessages()) return;
-    pending = reminder(rows, TOOL);
+    if (!cause && (!rows.length || quiet(rows)) || !await enabled("pi")) return;
+    if (!cause && await quietForGoal(() => goalWaits(ctx))) return;
+    // While the handoff at the context limit is due or runs, the questions go into the handoff file: send nothing back.
+    try { if (await handoffPending(ctx.sessionManager.getSessionId(), () => ctx.getContextUsage()?.tokens)) return; } catch { /* No check. */ }
+    if (ctx.hasPendingMessages()) return;
+    pending = cause ? correction(cause) : reminder(rows, TOOL);
     return {
       entries: [...event.entries, {
         type: "custom_message", customType: "end-turn-dialog", content: "End of report.", display: false,

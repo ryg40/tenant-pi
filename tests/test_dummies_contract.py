@@ -1,15 +1,13 @@
 """Structural checks of the shipped dummies skill and its page template."""
-import argparse
 import importlib.util
 from pathlib import Path
 import re
-import tempfile
 import unicodedata
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 SKILL = ROOT / "packages/tenantext/skills/coordinator-skills/dummies"
-FILES = ("SKILL.md", "REPORT.md", "DETAILED.md", "LOG.md", "page-template.md", "CREDITS.md",
+FILES = ("SKILL.md", "REPORT.md", "COMPACT.md", "DETAILED.md", "SYNTAX.md", "LOG.md", "page-template.md", "CREDITS.md",
          "scripts/state.py", "scripts/page.py", "agents/openai.yaml")
 
 spec = importlib.util.spec_from_file_location("dummies_page_contract", SKILL / "scripts/page.py")
@@ -21,9 +19,9 @@ DETAILED_PATTERN_NAMES = ("heading", "state", "item", "rule", "owner", "agent", 
                           "next", "none", "added", "warning", "action-1")
 
 
-def syntax_patterns(name="REPORT.md", heading="## 6. Compact report syntax 2"):
-    """The line patterns of a report syntax: compact syntax 2 of REPORT.md section 6, or detailed syntax 2 of DETAILED.md."""
-    text = (SKILL / name).read_text(encoding="utf-8")
+def syntax_patterns(heading="## Compact report syntax 2"):
+    """The line patterns of a report syntax of SYNTAX.md."""
+    text = (SKILL / "SYNTAX.md").read_text(encoding="utf-8")
     section = text.split(heading, 1)[1]
     block = re.search(r"```text\n(.*?)\n```", section, re.S)[1]
     patterns = {}
@@ -42,7 +40,7 @@ FOLLOWS = {"report": ("item", "warning", "next", "none"), "item": ("item", "warn
 
 
 def unfenced_lines(message, split=str.splitlines):
-    """The lines of a message outside code fences and quotes, with the fence rule of section 6. `split` gives the
+    """The lines of a message outside code fences and quotes, with the fence rule of SYNTAX.md. `split` gives the
     lines: `str.splitlines` for compact syntax 2, and `DETAILED_LINE_END.split` for detailed report syntax 2."""
     lines, fence = [], None
     for line in split(message):
@@ -59,7 +57,7 @@ def unfenced_lines(message, split=str.splitlines):
 
 
 def check_block(message, patterns):
-    """Check the report block of one message against section 6; raise ValueError when it is missing or ambiguous."""
+    """Check the report block of one message against compact report syntax 2; raise ValueError when it is missing or ambiguous."""
     lines = unfenced_lines(message)
     markers = [i for i, line in enumerate(lines) if patterns["report"].match(line) or patterns["outcome"].match(line)]
     if len(markers) != 1:
@@ -197,26 +195,16 @@ class DummiesContractTests(unittest.TestCase):
             with self.subTest(name=name):
                 self.assertTrue((SKILL / name).is_file())
 
-    def test_page_template_matches_the_written_page(self):
-        template = (SKILL / "page-template.md").read_text(encoding="utf-8")
-        expected = (template.replace("{title}", "Example log").replace("{slug}", "example-project")
-                    .replace("{zone}", "UTC (UTC+00:00)").replace("{context}", ""))
-        with tempfile.TemporaryDirectory(prefix="dummies-template-") as temporary:
-            target = Path(temporary) / "DUMMIES.md"
-            args = argparse.Namespace(zone="UTC (UTC+00:00)", title="Example log")
-            facts = {"harness": "pi", "agent": "Pi", "model": "example/model", "session": "example-session"}
-            page.new_page(page.LocalFile(str(target)), "DUMMIES", "example-project", args, facts)
-            self.assertEqual(expected, target.read_text(encoding="utf-8"))
-
     def test_skill_text_names_only_files_that_exist(self):
-        for name in ("SKILL.md", "REPORT.md", "DETAILED.md", "LOG.md"):
+        for name in ("SKILL.md", "REPORT.md", "COMPACT.md", "DETAILED.md", "SYNTAX.md", "LOG.md"):
             text = (SKILL / name).read_text(encoding="utf-8")
             # Inline file names and script commands exclude the example report's resource column.
             references = re.findall(r"`([^`\n]+)`", text)
             references += re.findall(r"(?m)^python3 (D/[^\s]+)", text)
             for reference in references:
                 match = re.search(r"(?:D/)?[\w./-]+\.(?:md|py|yaml)\b", reference)
-                if match:
+                # DUMMIES.md is the log of the user, not a file of the skill.
+                if match and not match[0].endswith("DUMMIES.md"):
                     path = match[0].replace("D/", "scripts/", 1)
                     if path.endswith(".py") and "/" not in path:
                         path = "scripts/" + path
@@ -227,18 +215,16 @@ class DummiesContractTests(unittest.TestCase):
         # A program that reads the chat report uses these patterns, so the examples must parse with them.
         patterns = syntax_patterns()
         self.assertEqual(set(PATTERN_NAMES), set(patterns))
-        for name, marker in (("REPORT.md", "report"), ("LOG.md", "outcome")):
-            text = (SKILL / name).read_text(encoding="utf-8")
-            examples = re.findall(r"```markdown\n(.*?)\n```", text, re.S)
-            self.assertTrue(any(patterns[marker].match(example.splitlines()[0]) for example in examples), name)
-            for example in examples:
-                first = example.splitlines()[0]
-                with self.subTest(name=name, example=first):
-                    self.assertTrue(patterns["report"].match(first) or patterns["outcome"].match(first))
-                    check_block(example, patterns)
+        text = (SKILL / "COMPACT.md").read_text(encoding="utf-8")
+        examples = re.findall(r"```markdown\n(.*?)\n```", text, re.S)
+        for marker in ("report", "outcome"):
+            self.assertTrue(any(patterns[marker].match(example.splitlines()[0]) for example in examples), marker)
+        for example in examples:
+            with self.subTest(example=example.splitlines()[0]):
+                check_block(example, patterns)
 
     def test_examples_of_detailed_md_follow_detailed_report_syntax_2(self):
-        patterns = syntax_patterns("DETAILED.md", "## 3. Detailed report syntax 2")
+        patterns = syntax_patterns("## Detailed report syntax 2")
         self.assertEqual(set(DETAILED_PATTERN_NAMES), set(patterns))
         text = (SKILL / "DETAILED.md").read_text(encoding="utf-8")
         # An example is a markdown fence of three or more backticks; it closes at a line of the same fence.

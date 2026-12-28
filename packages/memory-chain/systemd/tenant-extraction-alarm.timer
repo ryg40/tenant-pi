@@ -1,0 +1,11 @@
+# The hourly start of tenant-extraction-alarm.service.
+[Unit]
+Description=Each hour: the check of failed and waiting OpenViking extractions
+
+[Timer]
+OnCalendar=hourly
+Persistent=true
+AccuracySec=1min
+
+[Install]
+WantedBy=timers.target

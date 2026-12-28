@@ -2,15 +2,16 @@
 // holds `askNoul`, one yes-or-no question about a prompt, for the gate of the shadow run (`gate.mjs`).
 // Plain ESM with no import of Pi, Claude Code or packages/tenantext. The loopback check and the health
 // check are ports of packages/tenantext/owner-popup/decider.ts (`assertLoopbackUrl`, `checkDeciderHealth`).
-// It prints and logs nothing: no key, no candidate text.
+// Only a rejected key file gets a diagnostic: no key, no candidate text.
 // Transport: `node:http` with `agent: false` to a numeric loopback address. No proxy setting of the
 // process (`NODE_USE_ENV_PROXY`, `HTTP_PROXY`) applies to it, and `localhost` maps to 127.0.0.1, so no
 // name lookup happens. A redirect is not followed: any answer other than 200 is a failure.
 import { request as httpRequest } from "node:http";
+import { authorizeDecider } from "./decider-key.mjs";
 
 export const DEFAULT_DECIDER_URL = "http://127.0.0.1:9301";
 export const DEFAULT_DECIDER_MODEL = "pplx-decider-flash-v1.3-Q4_K_M";
-export const KEY_ENV = "DECISION_API_KEY";
+export { KEY_ENV } from "./decider-key.mjs";
 
 export const RANK_LIMITS = Object.freeze({
 	healthTimeoutMs: 150,
@@ -259,9 +260,8 @@ async function askDecider(buildBody, options) {
 	} catch {
 		return { reason: "not loopback" };
 	}
-	const env = options.env ?? process.env;
-	const key = options.apiKey !== undefined ? options.apiKey : env[KEY_ENV];
-	if (typeof key !== "string" || !key) return { reason: "no key" };
+	const headers = { "Content-Type": "application/json" };
+	if (!authorizeDecider(headers, options.apiKey, options.env ?? process.env)) return { reason: "no key" };
 	if (busy) return { reason: "busy" };
 	busy = true;
 	try {
@@ -274,7 +274,7 @@ async function askDecider(buildBody, options) {
 			res = await exchange(target, {
 				method: "POST",
 				path: "/v1/systemone",
-				headers: { "Content-Type": "application/json", "Content-Length": Buffer.byteLength(body), Authorization: `Bearer ${key}` },
+				headers: { ...headers, "Content-Length": Buffer.byteLength(body) },
 				body,
 				timeoutMs: limits.questionTimeoutMs,
 				signal,

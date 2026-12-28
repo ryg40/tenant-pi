@@ -123,7 +123,7 @@ test("report-wide restrictions refuse unlinked work without guessing by position
 });
 
 test("the shipped report and outcome examples parse as valid next actions or no next action", () => {
-  for (const name of ["REPORT.md", "LOG.md", "DETAILED.md"]) {
+  for (const name of ["COMPACT.md", "DETAILED.md"]) {
     const doc = readFileSync(new URL(`../skills/coordinator-skills/dummies/${name}`, import.meta.url), "utf8");
     // An example is a markdown fence of three or more backticks; it closes at a line of the same fence.
     const examples = [...doc.matchAll(/^(`{3,})markdown\n([\s\S]*?)\n\1$/gm)];

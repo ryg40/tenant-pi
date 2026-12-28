@@ -1,36 +1,16 @@
 #!/usr/bin/env node
 // The carried goal of a coordinator in Claude Code: the hooks of extensions/goal/carry.ts of the kit.
-//   node goal-carry.mjs stop     Stop hook: gives the goal of the space back to the model, or lets the turn end
+//   node goal-carry.mjs stop     Stop hook: at the context limit (extensions/goal/limit.ts) orders the handoff, else
+//                                gives the goal of the space back to the model, or lets the turn end
 //   node goal-carry.mjs prompt   UserPromptSubmit hook: the typed line /carried-goal status|pause|resume|clear,
 //                                and a typed /goal <args> (the goal of the session replaces the carried one)
-// The plugin copy has no extensions folder, so the module comes from the kit clone: beside this file in the kit, else
-// through the link of the herdr skill (a coordinator of the Herdr app has it). Each fault prints {}: the turn ends, or
-// the prompt goes on.
-import { existsSync, readFileSync, realpathSync } from "node:fs";
-import { homedir } from "node:os";
-import { join } from "node:path";
+// Each fault prints {}: the turn ends, or the prompt goes on.
+import { readFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
+import { contextSize, goalModule } from "./context-limit.mjs";
 
-const MODULE = join("extensions", "goal", "carry.ts");
 const MAX_INPUT = 4 * 1024 * 1024;
 const KIT_COMMAND = /^\/(?:tenantext:)?carried-goal(?:\s|$)|^\/goal\s+\S/;
-
-function kitModule() {
-	const local = join(import.meta.dirname, "..", "..", MODULE);
-	if (existsSync(local)) return local;
-	for (const base of [process.env.CLAUDE_CONFIG_DIR, join(homedir(), ".claude")]) {
-		if (!base) continue;
-		try {
-			const skill = realpathSync(join(base, "skills", "herdr"));
-			if (!skill.endsWith("/packages/tenantext/skills/herdr")) continue;
-			const file = join(skill, "..", "..", MODULE);
-			if (existsSync(file)) return file;
-		} catch {
-			// No link in this folder.
-		}
-	}
-	return undefined;
-}
 
 async function readInput() {
 	const chunks = [];
@@ -43,7 +23,7 @@ async function readInput() {
 	return JSON.parse(Buffer.concat(chunks).toString() || "{}");
 }
 
-async function stop(input, carry) {
+async function goalStop(input, carry) {
 	// With no prompt_id the holds of this turn cannot be counted, so none starts.
 	if (!input.prompt_id || !carry.anyOpen()) return {};
 	const me = await carry.whereAmI(String(input.session_id ?? ""));
@@ -53,6 +33,25 @@ async function stop(input, carry) {
 	const out = await carry.decide(me, turn, found);
 	if (out.hold) return { decision: "block", reason: out.hold };
 	return out.notice ? { systemMessage: out.notice } : {};
+}
+
+/** The order to hand off at the context limit. None for a subagent, a named task agent or an SDK run, which inherit the
+ *  terminal of the coordinator, and none while a dialog is open or handoff.py runs. */
+async function handoff(input, limit) {
+	if (input.agent_id || (input.agent_type !== undefined && input.agent_type !== "coordinator")
+		|| /^sdk-/.test(String(process.env.CLAUDE_CODE_ENTRYPOINT ?? ""))) return undefined;
+	let context; // Read only for a coordinator with a limit.
+	const size = () => (context ??= contextSize(String(input.transcript_path))).tokens;
+	const runs = (input.background_tasks ?? []).some(task => task?.status === "running" && /\bhandoff\.py\b/.test(String(task.command)));
+	return limit.handoffOrder(String(input.session_id ?? ""), size, () => context.asking || runs);
+}
+
+async function stop(input, carry) {
+	const file = goalModule("limit.ts");
+	if (!file) return goalStop(input, carry); // A kit clone from before the limit check.
+	const limit = await import(pathToFileURL(file).href);
+	return limit.limitFirst(String(input.last_assistant_message ?? ""), () => goalStop(input, carry), () => handoff(input, limit),
+		reason => ({ decision: "block", reason }));
 }
 
 async function prompt(input, carry) {
@@ -78,7 +77,7 @@ try {
 	const input = await readInput();
 	const typed = mode === "prompt" && KIT_COMMAND.test(String(input.prompt ?? "").trim());
 	if (process.env.HC_TERMINAL_ID && (mode === "stop" || typed)) {
-		const file = kitModule();
+		const file = goalModule("carry.ts");
 		if (file) {
 			const carry = await import(pathToFileURL(file).href);
 			output = mode === "stop" ? await stop(input, carry) : await prompt(input, carry);

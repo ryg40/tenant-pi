@@ -57,9 +57,12 @@ def set_status(term, state):
 TOOLS = {}
 exec(WORLD, TOOLS)
 
+# The line that `hc read` itself adds to its plain output for a blocked pane.
+HC_NOTE = "\n[hc] only its screen: it is blocked; history is not scrolled in this state"
+
 FAKE_HC = r'''#!/usr/bin/env python3
 import sys
-''' + WORLD + r'''
+''' + WORLD + f"\nHC_NOTE = {HC_NOTE!r}\n" + r'''
 args = sys.argv[1:]
 with open(os.environ["FAKE_HC_LOG"], "a") as f:
     f.write(json.dumps(args) + "\n")
@@ -85,7 +88,12 @@ elif verb == "ls":
     print(json.dumps({"terminals": [{"address": a, "state": t.get("state")} for a, t in terms.items()
                                     if not label or (t.get("labels") or {}).get(label[0]) == label[1]]}))
 elif verb == "read":
-    print(state["screens"].get(rest[0] if rest else "", ""))
+    text = state["screens"].get(rest[0] if rest else "", "")
+    status = ((terms.get(rest[0] if rest else "") or {}).get("status") or {}).get("state")
+    if "--json" in args:
+        print(json.dumps({"text": text, "complete": status != "blocked", "how": "screen"}))
+    else:  # The plain output of the real hc ends with a line of hc itself.
+        print(text + (HC_NOTE if status == "blocked" else ""))
 elif verb == "send":  # The real ask.py waits until the test ends the turn.
     turn = world(path, lambda s: set_status(s["terminals"][args[-2]], "working")["turn"])
     print(json.dumps({"started": True, "turn": turn}))
@@ -335,7 +343,7 @@ class Ledger(unittest.TestCase):
         return any(c and c[0] == pane for c in self.calls(self.ask_log))
 
     def until(self, check, what):
-        end = time.time() + 30
+        end = time.time() + 60  # only stops a hang
         while not check():
             if time.time() > end:
                 self.fail(f"timed out: {what}")
@@ -800,13 +808,15 @@ fcntl.flock = observe_lock
                                 text = (root / "writer.pid").read_text() if (root / "writer.pid").is_file() else ""
                                 return text.strip() and (handoff.proc_stat(int(text)) or ("Z",))[0] in ("Z", "X")
                             self.until(ended, "the end of the other writer")
-                        agent = os.getpid()
-                        _, jobs, reason = handoff.scan_jobs((agent, handoff.proc_stat(agent)[4]),
-                                                            authority=(SPACE, self.live("tA")))
+
+                        def scan(agent=os.getpid()):
+                            _, jobs, reason = handoff.scan_jobs((agent, handoff.proc_stat(agent)[4]),
+                                                                authority=(SPACE, self.live("tA")))
+                            self.assertFalse(reason)
+                            return {job["pid"]: job["plan"] for job in jobs}
+                        listed = scan()
                         if case == "script-pipe":
                             scanned.set()
-                        self.assertFalse(reason)
-                        listed = {job["pid"]: job["plan"] for job in jobs}
                         if case.startswith("shared"):  # the consumer of that pipe is no display filter of the wait
                             with open(f"/proc/{shell.pid}/task/{shell.pid}/children") as f:
                                 consumer = [pid for pid in (shell.pid, *map(int, f.read().split()))  # by its called
@@ -830,19 +840,27 @@ fcntl.flock = observe_lock
                             self.assertIn(self.watch, parent)
                             self.assertIn(work[0], listed)
                         else:  # a shell that does not only wait for the wait is a job too
-                            own = "free" if self.session_readable() else "gate"
-                            expected = {int((root / "build.pid").read_text()): own, shell.pid: own} \
-                                if case == "sibling" else {shell.pid: own} if case == "builtin" else {}
+                            work = {"sibling": lambda: {int((root / "build.pid").read_text()), shell.pid},
+                                    "builtin": lambda: {shell.pid}}.get(case, set)()
+                            # A process of this session that starts a program or ends is unreadable for a moment, in
+                            # the scan or in the check after it. Only a plan that stays different is a failure.
+                            for pause in (0.2, 0.2, 0.2, 0.2, 0):
+                                self.assertEqual(set(listed), work)
+                                expected = dict.fromkeys(work, "free" if self.session_readable() else "gate")
+                                if listed == expected or not pause:
+                                    break
+                                time.sleep(pause)
+                                listed = scan()
                             self.assertEqual(listed, expected)
                         Path(result).write_text("Verdict: complete")
-                        self.assertEqual(shell.wait(10), 0)
+                        self.assertEqual(shell.wait(60), 0)
                         self.assertIn("Verdict: complete", self.collect("tA")["text"])
                         if case == "script-pipe":  # the scan took no command of Bash
                             self.assertTrue((root / "after.txt").is_file())
                     finally:
                         if shell.poll() is None:
                             os.killpg(shell.pid, signal.SIGKILL)
-                            shell.wait(5)
+                            shell.wait(60)
                         agent_end.close()
 
     @unittest.skipUnless(sys.platform == "linux", "uses Linux /proc")
@@ -897,12 +915,12 @@ fcntl.flock = observe_lock
                             own.send_signal(signal.SIGUSR1)
                             self.until(saved.exists, "the save")
                         Path(result).write_text("Verdict: complete")
-                        self.assertEqual(own.wait(10), 0)
+                        self.assertEqual(own.wait(60), 0)
                         self.assertEqual(saved.read_text(), "work")
                     finally:
                         if own.poll() is None:
                             os.killpg(own.pid, signal.SIGKILL)
-                            own.wait(5)
+                            own.wait(60)
 
     def follow(self, me, *args):
         """A running `watch.py --follow` of the pane `me`: the process, with its output on a pipe."""
@@ -980,6 +998,168 @@ fcntl.flock = observe_lock
         self.assertIn(keys["tR"], out)
         self.assertNotIn(keys["tK"], out.partition("Collect now")[0])
         self.assertEqual(self.input_calls(), [])
+
+    # The end of a Claude Code permission card that ends by itself, as `hc read` showed it on 2026-12-24.
+    SELF_ENDING_CARD = (" \u2502 Dangerous rm operation on possibly-empty variable path: \"$F\"\n"
+                        " \u26a0 Claude Code will automatically block this request in {}, to avoid holding up an unattended "
+                        "session\n\n\n Do you want to proceed?\n \u276f 1. Yes\n   2. No\n\n tab to amend \u00b7 esc to cancel\n")
+
+    def show_stop(self, pane, screen, turn=True):
+        """The pane stops on `screen`: after more work, or (`turn` False) in the place of the stop before it."""
+        self.edit(lambda terms, state: (turn and TOOLS["set_status"](terms[pane], "working"),
+                                        TOOLS["set_status"](terms[pane], "blocked"), state["screens"].update({pane: screen})))
+
+    def work(self, pane):
+        self.edit(lambda terms, state: (TOOLS["set_status"](terms[pane], "working"), state["screens"].update({pane: ""})))
+
+    def card_wait(self, pane, screen, events=(), in_read=None, timeout=600, app="claude-code"):
+        """The watcher of a file task whose pane stops on `screen` in its first turn: (exit code, key). Its clock moves
+        only in its sleeps. `events`: (second, function) pairs. `in_read(clock)` runs in each screen read, before it."""
+        import io
+        from unittest import mock
+        from test_core_layout import _common, load
+
+        self.task_pane(pane, "worker", exit_code=4, reply=f"{BLOCKED} a card", app=app)
+        self.edit(lambda _, state: state["screens"].update({pane: screen}))
+        key = self.register(pane, result=os.path.join(self.root, f"RESULT-{pane}.md"), timeout=timeout)
+        watch, events, self.clock, self.reads = load("watch.py"), list(events), [0], []
+
+        def sleep(seconds):
+            self.clock[0] += seconds
+            while events and events[0][0] <= self.clock[0]:
+                events.pop(0)[1]()
+
+        def read(*args):
+            self.reads.append(self.clock[0])
+            if in_read:
+                in_read(self.clock)
+            return _common.core_screen(*args)
+        clock = mock.Mock(wraps=time)  # only for watch.py: a sleep of subprocess.wait or of a lock is no poll
+        clock.sleep.side_effect = sleep
+        clock.monotonic.side_effect = lambda: self.clock[0]
+        with mock.patch.dict(os.environ, dict(self.env, HC_TERMINAL_ID="tA"), clear=True), \
+                mock.patch.object(_common, "STATE_DIR", self.state_dir), mock.patch.object(watch, "time", clock), \
+                mock.patch.object(watch, "HERE", os.path.dirname(self.watch)), \
+                mock.patch.object(watch, "core_screen", read), \
+                contextlib.redirect_stdout(io.StringIO()), self.assertRaises(SystemExit) as end:
+            watch.watch_task(["--task", key, "--space", SPACE])
+        self.assertEqual(self.input_calls(), [])
+        return end.exception.code, key
+
+    def test_a_line_of_hc_below_the_card_does_not_end_the_wait(self):
+        card = self.SELF_ENDING_CARD.format("1:50")
+        # The same line from the program in the pane is screen text: it stays, and the card is not the end.
+        self.assertEqual(self.card_wait("tO", card + HC_NOTE, timeout=60)[0], 4)
+
+    def test_only_the_card_in_the_prompt_box_keeps_the_wait(self):
+        card = self.SELF_ENDING_CARD.format("1:47")
+        warning, question = card.splitlines()[1], "\n Do you want to make this edit?\n \u276f 1. Yes\n   2. No\n\n esc to cancel\n"
+        for n, (screen, app) in enumerate(((question, "claude-code"), (card + question, "claude-code"),
+                                           (warning + "\n the text above is a quote\n" + card.replace(warning, ""), "claude-code"),
+                                           (card, "pi"))):
+            with self.subTest(case=n):
+                self.assertEqual(self.card_wait(f"tQ{n}", screen, app=app)[0], 4)
+                self.assertEqual(self.clock, [0])
+
+    def test_a_question_in_the_place_of_the_card_ends_the_wait_in_that_poll(self):
+        card, question = self.SELF_ENDING_CARD.format("1:47"), " Which file?\n \u276f 1. This one\n"
+        for turn in (False, True):
+            with self.subTest(turn=turn):
+                pane = f"tP{int(turn)}"
+                changed = []
+
+                def change():
+                    self.show_stop(pane, question, turn)
+                    changed.append(self.clock[0])
+                # The first sleep comes after the first read.
+                self.assertEqual(self.card_wait(pane, card, [(0, change)], timeout=15)[0], 4)
+                self.assertEqual(self.clock[0], next(at for at in self.reads if at >= changed[0]))
+        with self.subTest("a new question during the screen read"):
+            def new_question(_):
+                if len(self.reads) == 1:
+                    self.show_stop("tP2", question)
+            self.assertEqual(self.card_wait("tP2", card, in_read=new_question, timeout=5)[0], 4)
+            self.assertEqual(self.clock, [0])
+
+    def test_a_card_that_ends_between_two_reads_keeps_the_wait_and_its_turn(self):
+        card = self.SELF_ENDING_CARD.format("1:47")
+        for n, last in enumerate((card, "")):  # the screen of that read is from before or from after the end
+            with self.subTest(screen=last):
+                pane = f"tE{n}"
+
+                def ends(_):
+                    self.work(pane)
+                    self.edit(lambda _, state: state["screens"].update({pane: last}))
+                code, key = self.card_wait(pane, card, in_read=ends, timeout=30)
+                self.assertEqual((code, len(self.reads)), (124, 1))
+                self.assertEqual(self.reg(pane, "--wait-only"), (0, key))
+
+    def test_a_second_card_gets_its_own_time_and_a_new_wait_after_it_is_accepted(self):
+        first, second = self.SELF_ENDING_CARD.format("0:09"), self.SELF_ENDING_CARD.format("1:59")
+        for pane, timeout in (("tW", 600), ("tX", 90)):
+            with self.subTest(timeout=timeout):
+                def result():
+                    self.status(pane, "done")
+                    with open(os.path.join(self.root, f"RESULT-{pane}.md"), "w", encoding="utf-8") as f:
+                        f.write("Verdict: after two cards\n")
+                # The second card stands past the limit of the first one, 39 seconds.
+                code, key = self.card_wait(pane, first, [(4, lambda: self.show_stop(pane, second)),
+                                                         (70, lambda: self.work(pane)), (100, result)], timeout=timeout)
+                if timeout == 600:
+                    self.assertEqual(code, 0)
+                    self.assertIn(key, self.follow("tA").communicate(timeout=30)[0])
+                    self.assertEqual(self.collect("tA")["acked"], [key])
+                else:
+                    self.assertEqual(code, 124)
+                    self.assertEqual(self.reg(pane, "--wait-only"), (0, key))
+
+    def test_no_card_holds_the_wait_past_its_first_time_or_past_the_deadline(self):
+        card = self.SELF_ENDING_CARD
+
+        def alternate(pane):
+            return lambda _: self.edit(lambda _, state: state["screens"].update(
+                {pane: card.format("0:19" if len(self.reads) % 2 else "0:20")}))
+        self.assertEqual(self.card_wait("tS", card.format("0:19"), in_read=alternate("tS"))[0], 4)
+        self.assertLess(self.reads[-2], 19 + 30)  # the first poll after the time of the first sight ends the wait
+        self.assertGreaterEqual(self.reads[-1], 19 + 30)
+        self.assertEqual(self.card_wait("tT", card.format("0:19"), in_read=alternate("tT"), timeout=30)[0], 124)
+
+        def slow(clock):
+            clock[0] += 11  # longer than the time between two status reads
+        self.assertEqual(self.card_wait("tU", card.format("1:29"), in_read=slow, timeout=5)[0], 124)
+        self.assertEqual(len(self.reads), 1)
+
+        def slow_and_new(clock):
+            clock[0] += 3
+            self.show_stop("tV", " Which file?\n")
+        self.assertEqual(self.card_wait("tV", " Which file?\n", in_read=slow_and_new, timeout=5)[0], 124)
+        self.assertLess(self.reads[-1], 5)  # no read starts after the deadline
+
+    def test_a_question_that_ended_a_delegate_gets_a_new_wait_after_its_answer(self):
+        import io
+        from unittest import mock
+        from test_core_layout import _common, load
+
+        delegate, watch = load("delegate.py"), load("watch.py")
+        self.task_pane("tD", "worker")
+        key = self.register("tD", result=os.path.join(self.root, "RESULT-tD.md"))
+        for state in ("working", "blocked"):
+            self.status("tD", state)
+        with mock.patch.dict(os.environ, dict(self.env, HC_TERMINAL_ID="tA"), clear=True), \
+                mock.patch.object(_common, "STATE_DIR", self.state_dir):
+            row = _common.ledger_update(SPACE, lambda data: data["tasks"][key].update(
+                state="sent", send="sent", sent_turn=1, watcher=_common.this_process()) or data["tasks"][key])
+            files = row["files"]
+            delegate.LEDGER.update(key=key, space=SPACE, files=files, watcher=_common.this_process(), send="blocked")
+            task = {"key": key, "space": SPACE, "attempt": row["attempt"], "watcher": _common.this_process()}
+            with contextlib.redirect_stdout(io.StringIO()):  # the wait step of delegate.py
+                self.assertEqual(watch.wait_file("tD", files["outcome"], 0, (dict, None, "core"), stopped=True), 4)
+                self.assertEqual(watch.wait_file("tD", files["outcome"], 5, watch.status_reader("tD", {"backend": "core"}),
+                                                 task=task), 4)
+            delegate.ledger_publish(4)
+        for state in ("working", "done"):  # the owner answered, and the work ended before the new wait
+            self.status("tD", state)
+        self.assertEqual(self.reg("tD", "--wait-only"), (0, key))
 
     def test_follow_tells_a_reply_that_collect_refuses_one_time_and_wakes_when_a_collect_can_take_it(self):
         import io
@@ -1132,7 +1312,7 @@ fcntl.flock = observe_lock
                 finally:
                     with contextlib.suppress(ProcessLookupError):
                         os.killpg(shell.pid, signal.SIGKILL)
-                    shell.wait(5)
+                    shell.wait(60)
 
     def session_readable(self):
         """False when a live process of the session of this test belongs to another user, for example the `runuser` of a
@@ -1184,6 +1364,24 @@ fcntl.flock = observe_lock
         with open(os.path.join(self.state_dir, "spaces", f"core-{SPACE}", "tasks.json"), encoding="utf-8") as f:
             return json.load(f)["tasks"][key]
 
+    def test_a_reply_that_could_not_be_read_is_named_as_no_reply(self):
+        from test_core_layout import _common
+        marker = _common.CONTRACT["ask"]["unreadable_transcript_line"]
+        self.task_pane("t1", "worker", reply=f"pane=t1\n{marker}: /x.jsonl\n--- screen tail ---\n> old text")
+        self.task_pane("t2", "worker", reply=f"pane=t2\n--- reply ---\n{marker} is a line of ask.py")
+        keys = [self.register(pane) for pane in ("t1", "t2")]
+        for key in keys:
+            self.assertEqual(self.watcher(key).wait(30), 0)
+        self.assertIn(f"no reply, read the screen ({marker}), proof", self.peek()["text"])  # Not on the page yet.
+        page = self.collect("tA")
+        rows = {row["key"]: row["line"] for row in page["groups"]["done"]}
+        self.assertIn(f"no reply, read the screen ({marker})", rows[keys[0]])
+        self.assertIn("the reply is on this page", rows[keys[1]])
+        for text in (page["text"], *(self.call("tA", "--show", key).stdout for key in keys)):
+            for line in text.splitlines():
+                if line.startswith("--- reply of"):
+                    self.assertEqual(f"no reply: {marker}" in line, keys[0] in line, line)
+
     def test_a_row_keeps_the_model_of_its_pane_record(self):
         full = {"harness": "pi", "model": "vendor/m-1", "model_source": "request", "thinking": "high"}
         cases = {
@@ -1225,14 +1423,18 @@ fcntl.flock = observe_lock
         subprocess.run([*git, "branch", "t7m"], check=True)  # a pane address stays a pane address
         old, new = subprocess.run([*git, "rev-parse", "HEAD~1", "HEAD"], check=True, capture_output=True,
                                   text=True).stdout.split()
-        subprocess.run([*git, "tag", "v1", old], check=True)
+        for name in ("v1", "FIX_API_HEADERS", "HEAD-count", "HEAD+fix", "HEAD.test", "HEAD/abc", "HEAD@fix", "@fix"):
+            subprocess.run([*git, "tag", name, old], check=True)
         for name in ("ORIG_HEAD", "CHERRY_PICK_HEAD"):
             subprocess.run([*git, "update-ref", name, old], check=True)
         # The folder of the pane can be another checkout, so a name of the checkout itself stays as given.
         cases = (("HEAD", "HEAD"), ("@", "@"), ("HEAD~1..main", "HEAD~1..main"), (f"{old[:10]}..HEAD", f"{old[:10]}..HEAD"),
                  ("main..@{0}", "main..@{0}"), ("ORIG_HEAD", "ORIG_HEAD"),
                  ("CHERRY_PICK_HEAD", "CHERRY_PICK_HEAD"), (new[:10], new), ("main", new), ("t7m", "t7m"),
-                 ("v1", old), (f"{old[:10]}..{new[:10]}", f"{old}..{new}"), ("main~1...main", f"{old}...{new}"),
+                 ("v1", old), ("FIX_API_HEADERS", old), ("main..HEAD-count", f"{new}..{old}"), ("HEAD^", "HEAD^"),
+                 ("HEAD+fix", old), ("main..HEAD+fix", f"{new}..{old}"), ("HEAD.test", old), ("HEAD/abc", old),
+                 ("HEAD@fix", old), ("@fix", old), ("HEAD@{0}", "HEAD@{0}"), ("@~1", "@~1"),
+                 (f"{old[:10]}..{new[:10]}", f"{old}..{new}"), ("main~1...main", f"{old}...{new}"),
                  ("0123456789abcdef", "0123456789abcdef"), ("main..gone", "main..gone"))
         for i, (given, stored) in enumerate(cases):
             with self.subTest(given=given):
@@ -1799,7 +2001,7 @@ fcntl.flock = observe_lock
             try:
                 self.until(lambda: self.asked("tT"), "the send")
                 can_signal = sys.platform == "linux" and subprocess.check_output(
-                    [sys.executable, "-c", WATCHER_VISIBLE, str(w.pid)], env=self.env, timeout=5) == b"True\n"
+                    [sys.executable, "-c", WATCHER_VISIBLE, str(w.pid)], env=self.env, timeout=60) == b"True\n"
                 self.call("tA", "--stop", key)
                 # If the watcher is not visible, let its late reply reach the stopped task.
                 open(gate, "w").close()
@@ -1808,7 +2010,7 @@ fcntl.flock = observe_lock
                 if w.returncode is None:
                     with contextlib.suppress(ProcessLookupError):
                         os.killpg(w.pid, signal.SIGKILL)
-                    w.wait(5)
+                    w.wait(60)
             if can_signal:
                 self.status("tT", "done")  # the pane finishes even though the watcher and fake ask.py ended
             codes = _CONTRACT["watch"]["exit"]

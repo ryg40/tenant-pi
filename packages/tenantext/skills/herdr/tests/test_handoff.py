@@ -6,6 +6,7 @@ Run: python3 -m unittest discover -s skills/herdr/tests
 import json
 import os
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -27,8 +28,41 @@ def out(result): print(json.dumps({"result": result}))
 with open(log, "a") as f:
     f.write(json.dumps({"herdr": a[:3]}) + "\\n")
 if a[:2] == ["agent", "get"]:
-    out({"agent": {"pane_id": a[2], "agent": "claude", "agent_status": "idle",
-                   "cwd": os.environ.get("FAKE_AGENT_CWD")}})
+    # The keys of Herdr 0.9.5: no process number here.
+    out({"agent": {"pane_id": a[2], "agent": "claude", "agent_status": "idle", "workspace_id": "w", "tab_id": "t1",
+                   "agent_session": {"agent": "claude", "kind": "id", "source": "herdr:claude", "value": "s-one"},
+                   "terminal_id": "term_1", "cwd": os.environ.get("FAKE_AGENT_CWD")}})
+elif a[:2] == ["pane", "process-info"]:
+    # FAKE_REPLACED: when the candidate gets another process. "accepted": after its acceptance. "last read": during the
+    # read of the caller directly before the marker (the journal has the row). "lost" and "never": no process is found.
+    # "bad attempt": no other process; at that last read the attempt file becomes a folder.
+    # "behind": the candidate is stopped, so the shell (here the test, its parent) is in front.
+    when, pid = os.environ.get("FAKE_REPLACED"), int(os.environ["FAKE_PID"])
+    swapped = os.path.join(os.path.dirname(log), "swapped")
+    journal = os.path.join(os.environ["FAKE_DIR"], "handoffs.jsonl")
+    accepted = open(os.path.join(os.path.dirname(log), "ask-calls")).read() != "0"
+    rows = open(journal).read().splitlines() if os.path.exists(journal) else []
+    last = json.loads(rows[-1]) if rows else {}
+    if a[3] == "w:old" and last.get("status") == "recorded":
+        if when == "last read":
+            open(swapped, "w").close()
+        attempt = os.path.join(os.environ["FAKE_DIR"], "handoff-attempts", last["attempt"] + ".json")
+        if when == "bad attempt" and os.path.isfile(attempt):  # its next write, directly after the marker, fails
+            os.unlink(attempt)
+            os.mkdir(attempt)
+    if a[3] == "w:new":
+        pid = int(os.environ.get("FAKE_NEW_PID", pid))
+        if when == "accepted" and accepted or os.path.exists(swapped):
+            pid = int(os.environ["FAKE_OTHER_PID"])
+        if when == "never" or when == "lost" and accepted:
+            pid = 0
+    behind = a[3] == "w:new" and when == "behind" and accepted
+    if behind:
+        pid = 0
+    shell = int(os.environ["FAKE_PID"]) if behind else 100
+    out({"process_info": {"pane_id": a[3], "shell_pid": shell, "foreground_process_group_id": pid or (shell if behind else 99),
+                          "foreground_processes": [{"pid": pid, "name": "claude", "argv": ["/bin/claude"]}][:pid]
+                          + [{"pid": 124, "name": "uv", "argv": ["/usr/bin/uv"]}]}})
 elif a[:2] == ["pane", "get"]:
     if os.path.exists(os.path.join(os.environ["FAKE_DIR"], a[2] + "-closed")):
         print(json.dumps({"error": {"code": "pane_not_found"}})); sys.exit(3)
@@ -70,27 +104,46 @@ else:
                   harness=sys.argv[sys.argv.index("--harness") + 1], handoff_file=sys.argv[sys.argv.index("--handoff-file") + 1])
     with open(os.path.join(os.environ["HERDR_SKILL_STATE_DIR"], "panes", "w_new.json"), "w") as f:
         json.dump(record, f)
+    if os.environ.get("FAKE_LOCKED") == "spawn":  # no write and no lookup in the attempts folder from now on (run)
+        folder = os.path.join(os.environ["FAKE_DIR"], "handoff-attempts")
+        os.rename(folder, folder + ".away")
+        os.symlink(folder, folder)  # a link to itself stops root too, a file mode does not
     print(json.dumps(record))
 '''
 
-# The fake ask.py counts its calls: call 1 is the start prompt, call 2 the second prompt.
+# The fake ask.py counts its calls: call 1 is the start prompt, call 2 the second prompt. handoff.py imports ask for the
+# binding of the acceptance: here it is the process alone (test_core_handoff.py has the real one).
 FAKE_ASK = '''#!/usr/bin/env python3
 import json, os, sys
-counter = os.path.join(os.path.dirname(os.environ["FAKE_LOG"]), "ask-calls")
-calls = (int(open(counter).read()) if os.path.exists(counter) else 0) + 1
-open(counter, "w").write(str(calls))
-code = int(os.environ.get("FAKE_ASK_EXIT" if calls == 1 else "FAKE_ASK2_EXIT", "0"))
-request = sys.argv[sys.argv.index("--text") + 1].split()[1].rstrip(".")
-note = os.environ.get("FAKE_ASK2_NOTE", "")
-pin = ["/transcript", 1, "a" * 64]
-if calls == 1 and os.environ.get("FAKE_REPLY", "HANDOFF-ACCEPTED").startswith("HANDOFF-ACCEPTED"):
-    reason = "accepted"
-elif calls == 2 and (not note or note.startswith("BLOCKED:")):
-    reason = "question" if code == 4 else "received"
-else:
-    reason, pin, code = "no turn", None, 5
-print(json.dumps(["w:new", request, reason, pin, "/transcript"]))
-sys.exit(code)
+def handoff_snapshot(path): return path, b"x", False
+def receiver_identity(core, target, *_): return target["pid"], None, "/transcript"
+def handoff_binding(receiver, file, data): return ["/transcript", 1, f"{receiver:064x}"]
+def main():
+    counter = os.path.join(os.path.dirname(os.environ["FAKE_LOG"]), "ask-calls")
+    calls = (int(open(counter).read()) if os.path.exists(counter) else 0) + 1
+    open(counter, "w").write(str(calls))
+    code = int(os.environ.get("FAKE_ASK_EXIT" if calls == 1 else "FAKE_ASK2_EXIT", "0"))
+    request = sys.argv[sys.argv.index("--text") + 1].split()[1].rstrip(".")
+    note = os.environ.get("FAKE_ASK2_NOTE", "")
+    pin = handoff_binding(int(os.environ["FAKE_PID"]), None, None)
+    if calls == 1 and code == 0:
+        reason = "accepted"
+    elif calls == 2 and (not note or note.startswith("BLOCKED:")):
+        reason = "question" if code == 4 else "received"
+    elif note.startswith("nothing was typed"):
+        reason, pin, code = note, None, 5
+    else:
+        reason, pin, code = "no turn", None, 5
+    if calls == 2 and os.environ.get("FAKE_LOCKED") == "ask":  # as in the fake spawn.py
+        folder = os.path.join(os.environ["FAKE_DIR"], "handoff-attempts")
+        os.rename(folder, folder + ".away")
+        os.symlink(folder, folder)
+    if calls == 2 and os.environ.get("FAKE_LOCKED") == "records":  # a folder is where write_record of handoff.py writes
+        os.mkdir(os.path.join(os.environ["HERDR_SKILL_STATE_DIR"], "panes", f"w_old.json.{os.getppid()}.tmp"))
+    print(json.dumps(["w:new", request, reason, pin, "/transcript"]))
+    sys.exit(code)
+if __name__ == "__main__":
+    main()
 '''
 
 
@@ -131,7 +184,8 @@ def fixture(root):
         f.write("# Handoff\n\nState of the work.\n")
     env = {"PATH": bin_dir, "HOME": root,
            "HERDR_ENV": "1", "HERDR_PANE_ID": "w:old", "HERDR_WORKSPACE_ID": "w", "HERDR_SKILL_STATE_DIR": state,
-           "FAKE_LOG": os.path.join(root, "log.jsonl"), "FAKE_DIR": session}
+           "FAKE_LOG": os.path.join(root, "log.jsonl"), "FAKE_DIR": session,
+           "FAKE_PID": str(os.getpid()), "FAKE_OTHER_PID": str(os.getppid())}
     return os.path.join(scripts, "handoff.py"), handoff, env
 
 
@@ -145,6 +199,10 @@ def run(script, handoff, env, *extra, cwd=None, **fake):
         f.write("0")  # each run starts with the start prompt
     p = subprocess.run([sys.executable, script, "--file", handoff, "--timeout", "5", *extra], env=env, cwd=cwd,
                        capture_output=True, text=True, timeout=120)
+    folder = os.path.join(env["FAKE_DIR"], "handoff-attempts")
+    if os.path.islink(folder):  # FAKE_LOCKED
+        os.unlink(folder)
+        os.rename(folder + ".away", folder)
     try:
         with open(env["FAKE_LOG"], encoding="utf-8") as f:
             log = [json.loads(line) for line in f]
@@ -176,21 +234,95 @@ class Handoff(unittest.TestCase):
         code, out, closes = run(self.script, self.handoff, self.env)
         self.assertEqual(code, 0, out)
         self.assertEqual(closes, [{"close": "w:old", "record_present": True}])
+        self.assertFalse(self.tagged())
 
     @full_edition
-    def test_only_the_candidate_closes_before_transfer_and_no_pane_closes_without_delivery(self):
-        # A timeout or missing marker on the start prompt closes only the candidate.
-        # If a blocked pane prevents the second send, neither pane closes.
-        not_sent = CONTRACT["ask"]["not_sent_line_prefix"] + " the target waits on a question or an approval."
-        for fake, expected in (({"FAKE_ASK_EXIT": "124"}, 5), ({"FAKE_REPLY": "I read the file."}, 5),
-                               ({"FAKE_ASK2_EXIT": "4", "FAKE_ASK2_NOTE": not_sent}, 11)):
+    def test_no_acceptance_of_the_start_prompt_closes_only_the_candidate(self):
+        code, out, closes = run(self.script, self.handoff, self.env, FAKE_ASK_EXIT="124")
+        self.assertEqual((code, [c["close"] for c in closes]), (5, ["w:new"]), out)
+
+    def assert_work_is_back(self, out):
+        record = os.path.join(self.env["HERDR_SKILL_STATE_DIR"], "panes", "w_old.json")
+        with open(record, encoding="utf-8") as f:
+            self.assertEqual(json.load(f), RECORD)
+        self.assertFalse(os.path.exists(os.path.join(os.path.dirname(record), "w_old.json.retired")))
+        folder = os.path.join(self.env["FAKE_DIR"], "handoff-attempts")
+        self.assertFalse([name for name in os.listdir(folder) if name.endswith(".commit")])
+        with open(self.handoff, encoding="utf-8") as f:
+            self.assertEqual(f.read(), "# Handoff\n\nState of the work.\n")
+        self.assertIn("w:old has the work again. Continue there", out)
+
+    def last_phase(self):
+        folder = os.path.join(self.env["FAKE_DIR"], "handoff-attempts")
+        newest = max((os.path.join(folder, name) for name in os.listdir(folder)), key=os.path.getmtime)
+        with open(newest, encoding="utf-8") as f:
+            return json.load(f)["last_phase"]
+
+    @full_edition
+    def test_a_process_that_did_not_accept_gets_no_ownership_and_stays_open(self):
+        # The first guard refuses before the old pane loses its record, the last one directly before the marker.
+        for when, phase in (("accepted", "excluding"), ("last read", "excluded")):
+            with self.subTest(replaced=when):
+                code, out, closes = run(self.script, self.handoff, self.env, FAKE_REPLACED=when)
+                self.assertEqual((code, closes), (CONTRACT["handoff"]["exit"]["record_failed"]["code"], []), out)
+                self.assertEqual(self.last_phase(), phase)
+                self.assert_work_is_back(out)
+
+    @full_edition
+    def test_a_failure_before_the_work_prompt_is_typed_gives_the_work_back(self):
+        refused = {"FAKE_ASK2_EXIT": "5", "FAKE_ASK2_NOTE": "nothing was typed: missing or changed acceptance transcript"}
+        for fake in (refused, {"FAKE_REPLACED": "bad attempt"}):
             with self.subTest(fake=fake):
-                write_record(self.env["HERDR_SKILL_STATE_DIR"])
                 with open(self.env["FAKE_LOG"], "w"):
                     pass
                 code, out, closes = run(self.script, self.handoff, self.env, **fake)
-                self.assertEqual(code, expected, out)
-                self.assertEqual([c["close"] for c in closes], ["w:new"] if expected == 5 else [])
+                self.assertEqual((code, [c["close"] for c in closes]),
+                                 (CONTRACT["handoff"]["exit"]["record_failed"]["code"], ["w:new"]), out)
+                self.assert_work_is_back(out)
+        with self.subTest("the record of the old pane cannot be written: the new pane keeps the work"):
+            with open(self.env["FAKE_LOG"], "w"):
+                pass
+            code, out, closes = run(self.script, self.handoff, self.env, FAKE_LOCKED="records", **refused)
+            self.assertEqual((code, closes), (CONTRACT["handoff"]["exit"]["delivery_unconfirmed"]["code"], []), out)
+            self.assertIn("Only w:new owns the work.", out)
+            folder = os.path.join(self.env["FAKE_DIR"], "handoff-attempts")
+            self.assertEqual(len([name for name in os.listdir(folder) if name.endswith(".commit")]), 1)
+
+    @full_edition
+    def test_a_marker_that_cannot_be_looked_up_leaves_the_transfer_in_force(self):
+        code, out, closes = run(self.script, self.handoff, self.env, FAKE_LOCKED="ask", FAKE_ASK2_EXIT="5",
+                                FAKE_ASK2_NOTE="nothing was typed: missing or changed acceptance transcript")
+        self.assertEqual((code, closes), (CONTRACT["handoff"]["exit"]["delivery_unconfirmed"]["code"], []), out)
+        self.assertIn("Only w:new owns the work.", out)
+
+    @full_edition
+    def test_a_rollback_closes_a_started_pane_only_with_proof_of_its_process(self):
+        stopped = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+        self.addCleanup(lambda: (stopped.kill(), stopped.wait()))
+        stopped.send_signal(signal.SIGSTOP)
+        os.waitpid(stopped.pid, os.WUNTRACED)
+        pid = {"FAKE_NEW_PID": str(stopped.pid)}
+        codes = {name: row["code"] for name, row in CONTRACT["handoff"]["exit"].items()}
+        for fake, closed in ((pid, ["w:new"]), (dict(pid, FAKE_REPLACED="behind"), ["w:new"]), ({"FAKE_REPLACED": "lost"}, []),
+                             ({"FAKE_REPLACED": "never"}, []),
+                             ({"FAKE_REPLACED": "never", "FAKE_LOCKED": "spawn"}, [])):  # no write after the start
+            with self.subTest(fake=fake):
+                with open(self.env["FAKE_LOG"], "w"):
+                    pass
+                code, out, closes = run(self.script, self.handoff, self.env, FAKE_ASK_EXIT="124", **fake)
+                self.assertEqual((code, [c["close"] for c in closes]),
+                                 (codes["record_failed" if "FAKE_LOCKED" in fake else "not_accepted"], closed), out)
+                self.assert_work_is_back(out)
+
+    def tagged(self):
+        with open(os.path.join(self.env["HERDR_SKILL_STATE_DIR"], "panes", "w_new.json"), encoding="utf-8") as f:
+            return "handoff_attempt" in json.load(f)
+
+    @full_edition
+    def test_an_unconfirmed_delivery_keeps_the_tag_of_the_new_pane(self):
+        code, out, closes = run(self.script, self.handoff, self.env, FAKE_ASK2_EXIT="5", FAKE_ASK2_NOTE="no answer")
+        self.assertEqual((code, closes), (CONTRACT["handoff"]["exit"]["delivery_unconfirmed"]["code"], []), out)
+        self.assertTrue(self.tagged())
 
     @full_edition
     def test_a_second_prompt_that_was_sent_and_then_met_a_question_closes_the_calling_pane(self):

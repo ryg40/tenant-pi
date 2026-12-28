@@ -20,6 +20,14 @@ config/manifest.json names-removed-path packages/agy-codemode/ # full-edition ma
 docs/architecture/model.json names-removed-path packages/agy-codemode/ # full-edition architecture model summary
 docs/architecture/model.json names-removed-path scripts/kit_agy.py # full-edition architecture model summary
 
+# The decision key lives in the user folder ~/.config/owner-popup. The name is the same as a removed kit folder.
+config/catalog.json names-removed-path owner-popup # user key file path, not the kit folder
+config/manifest.json names-removed-path owner-popup # user key file path, not the kit folder
+docs/architecture/model.json names-removed-path owner-popup # user key file path, not the kit folder
+packages/memory-chain/src/decider-key.mjs names-removed-path owner-popup # user key file path; a missing folder gives no key
+packages/memory-chain/tests/decider-key-cases.ts names-removed-path owner-popup # creates its own folder in a scratch home
+packages/memory-chain/tests/rank.test.mjs names-removed-path owner-popup # creates its own folder in a scratch home
+
 # Installer existence guards and guarded full-edition paths
 install.sh names-removed-path packages/agy/ # directory existence guards for core edition
 install.sh names-removed-path scripts/kit_agy.py # guarded full-edition agy installer call
@@ -32,11 +40,6 @@ packages/memory/lib/web.mjs names-removed-path phone_routes.py # PHONE_ROUTES_PA
 packages/walkr/src/compare-server.js names-removed-path phone_routes.py # PHONE_ROUTES_PATH existence check
 packages/tenantext/extensions/herdr-watch/index.ts names-removed-path auto_approve.py # AUTO_APPROVE_SCRIPT constant guarded by existsSync
 scripts/kit_inventory.py names-removed-path packages/agy/ # MODULES filter and directory existence guard
-
-# The Commandr core is an exact copy. The kit leaves three of its modules out (packages/commandr/SOURCE.md).
-packages/commandr/commandr-core/cli.mjs js-import ./dryrun.mjs # the kit entry refuses the command that loads it
-packages/commandr/commandr-core/cli.mjs js-import ./report.mjs # the kit entry refuses the command that loads it
-packages/commandr/commandr-core/cli.mjs js-import ./headstart.mjs # the kit entry refuses the command that loads it
 
 # The Herdr app input directory shares its name with a removed phone test fixture.
 packages/commandr/commandr-core/reader.mjs names-removed-path chat-requests # reads the user's Herdr app directory, not a kit fixture
@@ -71,6 +74,8 @@ packages/tenantext/skills/herdr/install.sh names-removed-path harness_claude.py 
 packages/tenantext/skills/herdr/scripts/_common.py names-removed-path harness_claude.py # EDITION_HARNESSES marker file check
 packages/tenantext/skills/herdr/scripts/_common.py names-removed-path harness_agy.py # EDITION_HARNESSES marker file check
 packages/tenantext/skills/herdr/scripts/spawn.py python-import harness_claude # reached only for --harness claude, refused before when absent
+scripts/installed_versions.py names-removed-path packages/tenantext/claude-code/ # reads the plugin version, in the full edition only
+scripts/installed_versions.py names-removed-path packages/agy/ # the sign of an older full kit on another machine
 packages/tenantext/skills/herdr/scripts/spawn.py names-removed-path packages/tenantext/claude-code/ # --account help text of the claude harness
 packages/tenantext/skills/herdr/scripts/role_set.py names-removed-path claude-slot.sh@packages/tenantext/claude-code/ # comment on the foreground name of the claude harness
 scripts/publish_check.py names-removed-path packages/tenantext/claude-code/ # PUBLISH_DIRS rule; publishes nothing when absent
@@ -162,6 +167,8 @@ packages/tenantext/skills/knowledge-skills/install.sh names-removed-path harness
 tests/test_knowledge_skills.py names-removed-path packages/tenantext/skills/herdr/scripts/harness_claude.py # the expected links follow the marker file check of the edition
 tests/test_catch_up_window.py names-removed-path harness_claude.py # full_edition: the claude tests skip without the marker; the core test copies no marker
 tests/test_catch_up_window.py names-removed-path harness_agy.py # full_edition: the agy tests skip without the marker; the core test copies no marker
+tests/test_workflow_from_chats.py names-removed-path harness_claude.py # full_edition: the claude tests skip without the marker
+tests/test_workflow_from_chats.py names-removed-path harness_agy.py # full_edition: the agy tests skip without the marker
 packages/tenantext/skills/coordinator-skills/skill-doctor/tests/test_openviking_source.py names-removed-path harness_claude.py # full_edition: the local Claude Code source test skips without the marker
 packages/tenantext/skills/coordinator-skills/skill-doctor/tests/test_role_filter.py names-removed-path harness_claude.py # the core test leaves the marker out of its copy
 packages/tenantext/skills/coordinator-skills/skill-doctor/tests/test_role_filter.py names-removed-path harness_agy.py # the core test leaves the marker out of its copy

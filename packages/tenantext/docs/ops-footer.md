@@ -183,6 +183,10 @@ At narrower widths, memory gets separate right-aligned rows within `maximumRows`
 | `unavailable`, `warning`, `stale`, `unknown` | Failure, warning, expired evidence, or no connectivity evidence |
 | `search running`, `read returned`, `remember failed` | Observed tool execution; concurrent calls show a count |
 | `synced 3`, `pending 900/8.0k` | Validated counts from the published OpenViking status; session identifiers remain hidden |
+| `OpenViking ✗ extraction failing · 10% in 24h · 6 in a row` (narrow: `OV ✗ extraction`) | The hourly check of the package `memory-chain` found more than 2% failed memory extractions in 24 hours (at least 2), or 5 failures in a row |
+| `OpenViking ⚠ extraction waiting · 12 archives` | The check found archives that have no result after 2 hours. `extraction failing` comes first when both hold |
+| `OpenViking ⚠ extraction paused` | OpenViking pauses its extraction because its model fails. The count of archives that wait follows after 2 hours |
+| `OpenViking ⚠ extraction not checked` | The last hourly check could not read the store, or it is older than 2.5 hours. Without the check, the row shows no sign |
 | `LLM Wiki · active · example-provider/example-model` | Known wiki status and its published assigned model |
 | `model unknown` | No valid `llm-wiki-model` label; the footer does not guess the configuration |
 | `suggest wiki_retro` | Manual advice after a successful `write` or `edit`, or a wiki capture reminder |

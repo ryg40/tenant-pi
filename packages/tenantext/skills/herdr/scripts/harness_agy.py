@@ -14,6 +14,8 @@ AGY_GOAL = re.compile(r"^<USER_REQUEST>\s*/goal\s")
 AGY_SLASH = "/goal is a [Slash Command]:"
 AGY_ENDS = ("<!-- GOAL_COMPLETE -->", "<!-- GOAL_CANCELLED -->")
 GOAL_ROWS = ('"USER_INPUT"', '"truncated_fields"') + AGY_ENDS  # the transcript rows that goal_carry.py gives to goal_of
+# agy has no reload command (open_sessions.py).
+RELOAD_STEP = "start a new session"
 AGY_TRANSCRIPT = os.path.join(".system_generated", "logs", "transcript.jsonl")
 
 

@@ -71,11 +71,11 @@ function session(id: string, extensions: Array<(pi: ExtensionAPI) => void> = [go
     getActiveTools: () => ["ask_user_question"],
   } as unknown as ExtensionAPI;
   for (const extension of extensions) extension(pi);
-  const state = { text: "Step one is done.", pending: false, idle: true };
+  const state = { text: "Step one is done.", pending: false, idle: true, tokens: null as number | null };
   const notes: string[] = [];
   const widgets = new Map<string, unknown>();
   const ctx = {
-    mode: "tui", hasUI: true, isIdle: () => state.idle, hasPendingMessages: () => state.pending,
+    mode: "tui", hasUI: true, isIdle: () => state.idle, hasPendingMessages: () => state.pending, getContextUsage: () => ({ tokens: state.tokens }),
     ui: { notify: (text: string) => notes.push(text), setWidget: (key: string, content: unknown) => content === undefined ? widgets.delete(key) : widgets.set(key, content) },
     sessionManager: { getSessionId: () => id, getBranch: () => [...branch] },
   };
@@ -96,7 +96,9 @@ function session(id: string, extensions: Array<(pi: ExtensionAPI) => void> = [go
     ? (content as Row)({}, { fg: (_color, text) => text }).render(60) : Array.isArray(content) ? content : [];
   /** The text of the goal row above the editor after its mark, or undefined: the widget line with the goal command. */
   const row = () => [...widgets.values()].flatMap(lines).map(line => line.trim()).find(line => line.includes("/goal"))?.replace(/^\S+ /, "");
-  return { state, notes, sent, ctx, branch, fire, settle, row, goal: (args: string) => commands.get("goal")!.handler(args, ctx) };
+  /** The text of the handoff row above the editor, or undefined. */
+  const handoff = () => [...widgets.values()].flatMap(lines).map(line => line.trim()).find(line => line.startsWith("handoff"));
+  return { state, notes, sent, ctx, branch, fire, settle, row, handoff, goal: (args: string) => commands.get("goal")!.handler(args, ctx) };
 }
 
 const files = () => existsSync(goalDir()) ? readdirSync(goalDir()).filter(name => name.endsWith(".json")).map(name => join(goalDir(), name)) : [];
@@ -851,4 +853,89 @@ test("the turn end that meets a goal, and a second GOAL-BLOCKED, get the reminde
   s.state.text = `GOAL-MET: both steps are done.\n\n${detailed}`;
   assert.equal(reminded(await s.settle()), true);
   assert.equal(record("Do two steps.").state, "met");
+});
+
+test("at the context limit a coordinator gets the order to hand off once, before the goal and the dialog reminder", async t => {
+  const { root, pane } = scratch(t, "tN");
+  const ordered = (proposal: Proposal) => proposal.entries.filter(entry => entry.customType === "handoff-limit").length;
+  const s = session("s1", [goalExtension, endTurnDialog]);
+  s.state.text = detailed;
+  s.state.tokens = 310_000;
+  pane("tN", "coordinator");
+  assert.equal(ordered(await s.settle()), 0); // no local file
+  mkdirSync(join(root, "herdr-skill"));
+  writeFileSync(join(root, "herdr-skill/handoff.json"), JSON.stringify({ coordinator_tokens: 300_000 }));
+  pane("tN", "worker");
+  assert.equal(ordered(await s.settle()), 0);
+  pane("tN", "coordinator");
+  await s.goal("Ship the release.");
+  s.state.tokens = 299_999;
+  assert.equal(ordered(await s.settle()), 0);
+  s.state.tokens = 310_000;
+  const first = await s.settle();
+  assert.equal(ordered(first), 1);
+  assert.equal(first.entries.length, 1); // no hold and no dialog reminder beside it
+  assert.equal(first.continue, true);
+  const next = await s.settle();
+  assert.equal(ordered(next), 0);
+  assert.ok(held(next));
+  s.state.tokens = null; // after a compaction, before the next reply
+  assert.equal(ordered(await s.settle()), 0);
+  assert.equal(ordered(await s.settle("aborted")), 0);
+});
+
+test("the handoff row changes to due at the count that gives the order, and no task pane has it", async t => {
+  const { root, pane } = scratch(t, "tN");
+  const s = session("s1");
+  const file = join(root, "herdr-skill/handoff.json");
+  const ordered = (proposal: Proposal) => proposal.entries.some(entry => entry.customType === "handoff-limit");
+  /** One turn end, then only a wait for the row, which reads the limit after it. The wait also lasts until no hc runs: a
+   *  read that still ran at the next turn end would keep that one from its own read. */
+  const end = async (tokens: number | null, wanted: RegExp | undefined) => {
+    s.state.tokens = tokens;
+    const order = ordered(await s.settle());
+    const good = () => wanted ? wanted.test(s.handoff() ?? "") : s.handoff() === undefined;
+    for (const stop = Date.now() + 10_000; (!good() || process.getActiveResourcesInfo().includes("ProcessWrap")) && Date.now() < stop;) await sleep(20);
+    assert.ok(good(), `${tokens}: ${s.handoff()}`);
+    return order;
+  };
+  const limit = () => writeFileSync(file, JSON.stringify({ coordinator_tokens: 300_000 }));
+  pane("tN", "coordinator");
+  await end(310_000, undefined); // no local file
+  mkdirSync(join(root, "herdr-skill"));
+  limit();
+  for (const unknown of [null, 0]) await end(unknown, /^\D*300k$/);
+  await s.goal("Ship the release.");
+  assert.equal(await end(299_999, /^(?!.*due).*299k.*300k/), false);
+  assert.ok(s.row()); // the goal row stays beside it
+  assert.equal(await end(300_000, /due/), true);
+  // The row goes away each time, and comes back before the next case.
+  for (const change of [() => pane("tN", "worker"), () => writeFileSync(file, "{"), () => rmSync(file)]) {
+    change();
+    assert.equal(await end(330_000, undefined), false);
+    pane("tN", "coordinator");
+    limit();
+    await end(299_999, /299k/);
+  }
+  assert.deepEqual(s.notes.filter(note => !note.startsWith("Goal")), []);
+});
+
+test("the goal of the session goes to the space before the order to hand off; when it cannot, no order comes", async t => {
+  const { root, pane } = scratch(t, "tN");
+  const orders = (proposals: Proposal[]) => proposals.flatMap(p => p.entries).filter(entry => entry.customType === "handoff-limit").length;
+  mkdirSync(join(root, "herdr-skill"));
+  writeFileSync(join(root, "herdr-skill/handoff.json"), JSON.stringify({ coordinator_tokens: 300_000 }));
+  const s = session("s1"), twin = session("s1");
+  pane("tN", ""); // no role label yet
+  await s.goal("Ship the release.");
+  pane("tN", "coordinator");
+  s.state.tokens = twin.state.tokens = 310_000;
+  const space = join(goalDir(), "space-sp1.json");
+  mkdirSync(space); // the record of the space cannot be read or written
+  assert.equal(orders([await s.settle()]), 0);
+  assert.ok(s.notes.some(note => /\s\/goal\s/.test(note))); // the notice of the missing order names the command that shows the cause
+  rmSync(space, { recursive: true });
+  // Two turn ends at the same time get one order.
+  assert.equal(orders(await Promise.all([s.settle(), twin.settle()])), 1);
+  assert.equal(record("Ship the release.").space, "sp1");
 });

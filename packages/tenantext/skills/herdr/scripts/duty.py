@@ -8,6 +8,7 @@ Usage: duty.py add --kind KIND --text TEXT [--id NAME] [--then TEXT] [--until TE
        duty.py word --hook pi|claude|agy --parent PID [--at SECONDS]
        duty.py list [NAME] [--all] [--json]
        duty.py check [--duty NAME] [--then TEXT]
+       duty.py newest SPACE --pane ADDRESS --created MS
 
 The rows are in the task ledger file of the space, under the key `duties`. delegate.py --then (in Pi: `then` of
 herdr_spawn and herdr_watch_start) writes the duty of a task in the same write as the task.
@@ -38,8 +39,13 @@ list    the open rows, one line each, and the missed notes; --all adds the close
 check   would a task start with this --duty and --then be accepted now? A note is refused. It writes nothing. delegate.py
         and herdr_spawn run it before they start a pane.
 
+newest  when did the newest text come in at the prompt of SPACE? For `commandr order-space`, also from another machine. ADDRESS
+        and MS (`created_ms` of `hc get`) name the coordinator pane. It prints one JSON object with times and counts, never a
+        text: `now` and `newest` in Unix seconds, `texts`, `open`, `missed`, and `unknown`, the cause when the time is not
+        known. It writes nothing.
+
 No command deletes a row. A closed row leaves the file 14 days after its close; an open one never leaves. Each command
-except list needs a live coordinator of the space. The handoff guard is checked before the ledger lock and under it.
+except list and newest needs a live coordinator of the space. The handoff guard is checked before the ledger lock and under it.
 Exit codes: 0 done | 2 usage, a refused change, a caller with no authority, or a ledger error: nothing was written.
 """
 import argparse
@@ -54,7 +60,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from _common import (DUTY_KINDS, DUTY_LIMITS, EDITION_HARNESSES, DutyRefused, HandoffRefused, LedgerError,  # noqa: E402
                      duty_add, duty_damage, duty_for_step, duty_name, duty_open, duty_rows, duty_then, duty_value, duty_writer,
                      handoff_recheck, ledger_locked, ledger_read, ledger_update, refuse_handoff, require_backend, require_handoff_ready)
-from owner_words import drop_missed, missed, record  # noqa: E402
+from owner_words import drop_missed, missed, newest_typed, record  # noqa: E402
 from watch import bounded, caller, fail, ready  # noqa: E402
 
 if __doc__:  # python -OO removes it. edition_doc would cut the text of the commands.
@@ -95,6 +101,10 @@ def parse(argv):
     check = commands.add_parser("check", allow_abbrev=False)
     check.add_argument("--duty")
     check.add_argument("--then")
+    newest = commands.add_parser("newest", allow_abbrev=False)
+    newest.add_argument("space")
+    newest.add_argument("--pane", required=True)
+    newest.add_argument("--created", required=True, type=int)
     return parser.parse_args(argv)
 
 
@@ -220,8 +230,18 @@ def list_rows(space, args):
               f"then: close {note['id']} --proof none")
 
 
+def show_newest(args):
+    try:
+        found = {**newest_typed(args.space, args.pane, args.created), "unknown": None}
+    except (DutyRefused, LedgerError, OSError, ValueError, RecursionError) as exc:
+        found = {"newest": None, "unknown": str(exc)}
+    print(json.dumps({"now": time.time(), **found}))
+
+
 def main():
     args = parse(sys.argv[1:])
+    if args.command == "newest":
+        return show_newest(args)
     if args.command == "word":
         return record(args)
     found = require_backend("duty", core=True)

@@ -38,11 +38,18 @@ esac
 	};
 }
 
+/** The text of a file, or null for a folder or no file. */
+function textOf(file: string) {
+	try { return readFileSync(file, "utf8"); }
+	catch (error) {
+		if (["EISDIR", "ENOENT"].includes((error as NodeJS.ErrnoException).code ?? "")) return null;
+		throw error;
+	}
+}
+
 // Each path below `dir` with its bytes and its time of change.
-const tree = (dir: string) => (readdirSync(dir, { recursive: true }) as string[]).sort().map((name) => {
-	const st = statSync(join(dir, name));
-	return [name, st.mtimeMs, st.isFile() ? readFileSync(join(dir, name), "utf8") : null];
-});
+const tree = (dir: string) => (readdirSync(dir, { recursive: true }) as string[]).sort()
+	.map((name) => [name, statSync(join(dir, name)).mtimeMs, textOf(join(dir, name))]);
 
 test("a store of a newer format stops each command that writes to it, and stays as it was", (t) => {
 	const w = world(t), dry = join(w.state, "dryrun"), record = join(w.state, "record");
@@ -71,7 +78,7 @@ test("a store of a newer format stops each command that writes to it, and stays 
 		[["pass"], w.state, "journal.jsonl", (had) => `${had}{"\\u0076":2}\n`],
 	];
 	for (const [args, root, name, change] of cases) {
-		const file = join(root, name), had = existsSync(file) ? readFileSync(file, "utf8") : null;
+		const file = join(root, name), had = textOf(file);
 		writeFileSync(file, change(had ?? "", name));
 		const before = tree(w.state), result = w.run(args, model);
 		assert.equal(result.status, 1, `${args.join(" ")}, ${name}: ${result.stdout}${result.stderr}`);

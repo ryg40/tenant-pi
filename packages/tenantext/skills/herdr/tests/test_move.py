@@ -17,6 +17,7 @@ import unittest
 from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from caught_stderr import catch_stderr  # noqa: E402
 from harness_edition import _common, shipped  # noqa: E402  (it sets the test paths before the first import of _common)
 from test_core_layout import FakeCore, load, terminal  # noqa: E402
 
@@ -129,7 +130,7 @@ class Move(unittest.TestCase):
             mock.patch.object(sys, "argv", ["move.py", "w9:p1", *argv]),
         ]
         out, err, code = io.StringIO(), io.StringIO(), 0
-        with contextlib.ExitStack() as stack, contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+        with contextlib.ExitStack() as stack, contextlib.redirect_stdout(out), catch_stderr(err):
             for patch in patches:
                 stack.enter_context(patch)
             if self.record:

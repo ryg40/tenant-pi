@@ -4,11 +4,13 @@
 // and no body of an error reply (the body can hold the question).
 // A reply of the status 200 has at most MAX_REPLY_BYTES: the child stops the read of a larger one. In JSON on standard
 // output a byte takes at most 6 bytes (`\u0000`), so the output stays below the bound of the parent (4 MiB).
-import { readFileSync } from "node:fs";
 
 const MAX_REPLY_BYTES = 512 * 1024;
 
-const { url, body, timeoutMs } = JSON.parse(readFileSync(0, "utf8"));
+let input = "";
+process.stdin.setEncoding("utf8");
+for await (const chunk of process.stdin) input += chunk;
+const { url, body, timeoutMs } = JSON.parse(input);
 let out;
 try {
 	const res = await fetch(url, {

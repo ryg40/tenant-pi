@@ -283,6 +283,42 @@ test("an open /goal of agy gives the goal row, and its end marker removes it", a
 	assert.ok(footer(text), text);
 });
 
+test("saved rows show again only while they fit: the agent works, the same session, no run at work", t => {
+	const home = scratch(t), cache = join(home, "cache", "claude-pi-footer");
+	const env = { PATH: process.env.PATH, HOME: home, XDG_CACHE_HOME: join(home, "cache"), PI_FOOTER_NO_REFRESH: "1", PI_FOOTER_WIDTH: "120", NO_COLOR: "1" };
+	const rows = (model, agent_state, session_id = "s1", pane = "") => execFileSync(process.execPath, ["--no-warnings", script], {
+		env: { ...env, HERDR_PANE_ID: pane }, cwd: home, encoding: "utf8", timeout: 20000,
+		input: JSON.stringify({ session_id, agent_state, cwd: home, model: { id: model } }) });
+	// Set the start of the last full run: the test does not depend on the speed of the machine.
+	const file = join(cache, "agy-session-s1.json");
+	const lastRun = at => {
+		const stored = JSON.parse(readFileSync(file, "utf8"));
+		writeFileSync(file, JSON.stringify({ ...stored, run: { ...stored.run, at } }));
+	};
+	// The plain line has the model but no agent state: with the state word, a full run rendered the rows.
+	const rendered = (text, model, state) => {
+		assert.match(text, new RegExp(model));
+		assert.match(text, new RegExp(`\\b${state}\\b`));
+	};
+	const first = rows("model-one", "working");
+	rendered(first, "model-one", "working");
+	lastRun(Date.now());
+	assert.equal(rows("model-two", "working"), first);
+	lastRun(Date.now() - 1000);
+	rendered(rows("model-two", "idle"), "model-two", "idle");
+	lastRun(Date.now() - 1000);
+	rendered(rows("model-three", "idle"), "model-three", "idle");
+
+	lastRun(Date.now() - 5000);
+	const ended = Number(execFileSync(process.execPath, ["-p", "process.pid"], { encoding: "utf8" }));
+	writeFileSync(join(cache, "agy-session-s1.run"), JSON.stringify({ pid: ended, at: Date.now() - 5000 }));
+	rendered(rows("model-four", "idle"), "model-four", "idle");
+
+	// Before the first prompt agy sends an empty ID.
+	rendered(rows("model-five", "working", "", "pane-1"), "model-five", "working");
+	rendered(rows("model-six", "working", "", "pane-2"), "model-six", "working");
+});
+
 test("the goal goes when the transcript cannot confirm it: a complete row that does not parse, or no transcript", t => {
 	const path = join(scratch(t), "transcript.jsonl");
 	const goal = line({ type: "USER_INPUT", content: "<USER_REQUEST>\n/goal Write n.txt.\n</USER_REQUEST>\n/goal is a [Slash Command]:" });

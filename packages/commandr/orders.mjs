@@ -224,9 +224,11 @@ function repository(cwd) {
 	for (let dir = resolve(cwd); ; dir = dirname(dir)) {
 		const git = join(dir, ".git");
 		try {
-			if (statSync(git).isDirectory()) return basename(dir);
 			const main = /^gitdir: (.+)\/\.git\/worktrees\/[^/]+\s*$/.exec(readFileSync(git, "utf8"))?.[1];
 			return basename(main ?? dir);
+		} catch { /* a folder, not readable or not there */ }
+		try {
+			if (statSync(git).isDirectory()) return basename(dir); // the main checkout, also without read permission
 		} catch { /* no checkout here */ }
 		if (dir === dirname(dir)) return null;
 	}

@@ -979,6 +979,35 @@ class CoreHandoff(CoreCase):
                                  "t7": None, "otherhost/t2b": "t1", "t9": None})
         self.assertFalse([c for c in core.did("label") if "/" in c[1]])
 
+    def test_the_new_terminal_names_the_coordinators_before_it(self):
+        earlier = [{"address": f"t1{n}", "name": f"proj-coordinator-{n}"} for n in range(20)]
+        old = dict(terminal("t1", role="coordinator", name="proj-coordinator-1"), records={
+            "desktop-chat": {"app": "claude-code", "title": "s-1", "msg": "/sessions/s-1.jsonl", "state": "idle"}})
+        old["labels"]["skill.before"] = json.dumps(earlier)
+        coordinator_record("t1")
+        core = FakeCore(old)
+        self.assertEqual(self.handoff(core)[0], EXIT["done"])
+        first, *rest = json.loads(core.terminals["t9"]["labels"]["skill.before"])
+        self.assertAlmostEqual(first.pop("until_ms"), time.time() * 1000, delta=60_000)
+        self.assertEqual(first, {"address": "t1", "created_ms": old["created_ms"], "name": "proj-coordinator-1",
+                                 "app": "claude-code", "session": "s-1", "file": "/sessions/s-1.jsonl"})
+        self.assertEqual(rest, earlier[:19])
+
+    def test_a_refused_label_of_the_coordinators_before_keeps_the_handoff(self):
+        class Refusing(FakeCore):
+            refused = False
+
+            def __call__(self, *args, timeout=None):
+                if args[0] == "label" and args[2].startswith("skill.before="):
+                    self.refused = True
+                    return 1, None, "refused"
+                return super().__call__(*args, timeout=timeout)
+
+        coordinator_record("t1")
+        core = Refusing(terminal("t1", role="coordinator"))
+        self.assertEqual(self.handoff(core)[0], EXIT["done"])
+        self.assertTrue(core.refused)
+
     @full_edition
     def test_no_link_moves_before_the_commit_or_in_a_rollback(self):
         journal = os.path.join(self.home, "handoffs.jsonl")
@@ -1306,6 +1335,23 @@ class CoreHandoff(CoreCase):
         self.assertEqual(code, EXIT["done"])
         cmd = self.spawns[-1]
         self.assertEqual(cmd[cmd.index("--cwd") + 1], "/work/agent")
+
+    @full_edition
+    def test_a_handoff_to_claude_in_a_folder_without_trust_changes_nothing(self):
+        coordinator_record("t1")
+        me = dict(terminal("t1", role="coordinator"), cwd=os.path.join(self.home, "new"))
+        with open(os.path.join(self.home, ".claude.json"), "w") as f:
+            json.dump({"projects": {}}, f)
+        with open(self.file) as f:
+            before = f.read()
+        core = FakeCore(me)
+        with mock.patch.dict(os.environ, CLAUDE_CONFIG_DIR="", CLAUDE_CODE_SANDBOXED=""):
+            code, calls = self.handoff(core)
+        self.assertEqual((code, calls, self.spawns), (EXIT["usage"], [], []))
+        with open(self.file) as f:
+            self.assertEqual(f.read(), before)
+        self.assertEqual(core.terminals["t1"]["labels"]["skill.role"], "coordinator")
+        self.assertEqual(_common.read_record("t1")["role"], "coordinator")
 
     def test_a_background_claude_handoff_starts_in_the_agent_folder(self):
         # The owner changed folders after opening the shell. Neither the shell nor the daemon started in the repo.
@@ -1953,7 +1999,7 @@ class CoreHandoff(CoreCase):
                   95682: (os.path.realpath("/bin/bash"), ("/bin/bash", "-c", "cat; :"))}
         server = {"mcpServers": {"probe": {"command": "/bin/bash", "args": ["-c", "cat; :"]}}}
         project = {"mcpServers": {"other": {"command": "/bin/bash", "args": ["-c", "other; :"]}},
-                   "projects": {os.getcwd(): server}}
+                   "projects": {os.getcwd(): server, "/work/proj": {"hasTrustDialogAccepted": True}}}
         with mock.patch.dict(os.environ, CLAUDE_CONFIG_DIR=self.home), \
                 mock.patch.multiple(handoff, mac_launch=launch.get, _mac_process=lambda pid: (parents[pid], "1797408256.703103")), \
                 mock.patch.object(os, "getsid", side_effect=lambda pid: pid):

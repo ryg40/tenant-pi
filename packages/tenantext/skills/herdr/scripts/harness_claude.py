@@ -8,6 +8,8 @@ import glob
 import json
 import os
 import re
+import sys
+import unicodedata
 
 # The command that installs the account launchers claude1, claude2 and claude3 of spawn.py --account.
 SLOT_INSTALL = "node packages/tenantext/claude-code/install-launcher.mjs --slots"
@@ -121,6 +123,102 @@ def load_times(transcript):
     except OSError:
         pass
     return installed, reloaded
+
+
+def _project_root(cwd):
+    """(the Git root at or above `cwd` or None, the folders whose trust covers that whole repository).
+
+    A linked worktree takes the trust of its main checkout (of the common folder itself for a bare repository), but
+    only when the Git folder names this worktree back. The path counts as the .git file spells it, and resolved."""
+    folder = cwd
+    while not os.path.exists(os.path.join(folder, ".git")):
+        parent = os.path.dirname(folder)
+        if parent == folder:
+            return None, []
+        folder = parent
+    dot_git, shared = os.path.join(folder, ".git"), []
+    if os.path.isfile(dot_git):
+        def line(path):
+            with open(path, encoding="utf-8") as f:
+                return f.read().strip()
+        text = line(dot_git)
+        git_dir = os.path.normpath(os.path.join(folder, text.removeprefix("gitdir:").strip()))
+        if text.startswith("gitdir:") and os.path.isfile(os.path.join(git_dir, "commondir")):
+            back = os.path.join(git_dir, line(os.path.join(git_dir, "gitdir")))
+            if os.path.realpath(back) == os.path.realpath(dot_git):
+                common = os.path.normpath(os.path.join(git_dir, line(os.path.join(git_dir, "commondir"))))
+                main = os.path.dirname(common) if os.path.basename(common) == ".git" else common
+                shared = [main, os.path.realpath(main)]
+    return folder, shared
+
+
+def _projects(path, absent=None):
+    """`projects` of one .claude.json, or `absent` with no such key. OSError, ValueError or TypeError when it cannot be
+    read as such."""
+    with open(path, encoding="utf-8") as f:
+        data = json.load(f)
+    projects = data.get("projects", absent) if isinstance(data, dict) else None
+    if not isinstance(projects, dict):
+        raise TypeError("no projects")
+    return projects
+
+
+def _trusted_paths(account):
+    """The trusted paths in the configuration of a new pane of `claude` or, with an account, of claude<account>.
+
+    A non-active account gets ~/.claude.json and the trust that its slot copy keeps (claude-code/bin/claude-slot.mjs).
+    A path whose entry or value has another shape than Claude Code writes is in doubt, so it counts as trusted: Claude
+    Code uses the truth rule of JavaScript, where {} and [] are true."""
+    from role_models_text import ACCOUNTS
+    home = os.path.expanduser("~")
+    store = os.path.join(os.environ.get("XDG_STATE_HOME") or os.path.join(home, ".local", "state"), "claude-accounts")
+    folders = [os.path.join(home, ".claude")]  # the configuration folders that the pane can use
+    if account:
+        with open(os.path.join(store, "state.json"), encoding="utf-8") as f:
+            active = json.load(f)["active"]
+        if active not in ACCOUNTS:
+            raise ValueError("no active account")  # the launcher of the account then stops with its own message
+        if active != account:
+            folders.append(os.path.join(store, account))
+    elif own := os.environ.get("CLAUDE_CONFIG_DIR"):
+        # A slot folder comes from the launcher of the calling session, and a new pane does not get it. Another folder
+        # is a setting of the user, which the shell of the new pane can set too: then the trust of either file counts.
+        if os.path.dirname(os.path.realpath(own)) != os.path.realpath(store):
+            folders.append(own)
+    if any(os.path.lexists(os.path.join(folder, ".config.json")) for folder in folders):
+        raise ValueError("Claude Code reads this old file in place of .claude.json")
+    projects = list(_projects(os.path.join(home, ".claude.json")).items())
+    for folder in folders[1:]:
+        # A slot copy with no projects adds no trust.
+        projects += _projects(os.path.join(folder, ".claude.json"), {} if account else None).items()
+    return {path for path, entry in projects if not isinstance(entry, dict)
+            or (entry.get("hasTrustDialogAccepted") is not None and entry["hasTrustDialogAccepted"] is not False)}
+
+
+def untrusted(cwd, account=None):
+    """True only when Claude Code surely shows its folder trust question at a start in `cwd`.
+
+    The rule of Claude Code 2.1.358, found with the program itself: a folder is trusted when `projects` of its
+    configuration has a true hasTrustDialogAccepted for the real path of the folder or of a folder above it, up to the
+    root of its Git repository (outside a repository up to /), or for the main checkout of a linked worktree. A
+    trusted folder does not cover a repository below it. Each doubt gives False: the start then goes on, and
+    a question shows in the pane."""
+    if os.environ.get("CLAUDE_CODE_SANDBOXED"):
+        return False  # Claude Code then asks nothing
+    try:
+        cwd = os.path.realpath(cwd)
+        if cwd == os.path.realpath(os.path.expanduser("~")):
+            return False  # its trust holds for one session only, so an answer before the start does not help
+        trusted = _trusted_paths(account)
+        root, shared = _project_root(cwd)
+    except (OSError, ValueError, TypeError, KeyError, RecursionError):
+        return False
+    folders = [cwd]
+    while folders[-1] != root and folders[-1] != os.path.dirname(folders[-1]):
+        folders.append(os.path.dirname(folders[-1]))
+    # macOS: another case or Unicode form of the name can be the same folder.
+    form = (lambda p: unicodedata.normalize("NFC", p).casefold()) if sys.platform == "darwin" else (lambda p: p)
+    return not {form(p) for p in folders + shared} & {form(p) for p in trusted}
 
 
 # The start options of Claude Code 2.1.358 (`claude --help`, and the two -file forms that it does not list) by the

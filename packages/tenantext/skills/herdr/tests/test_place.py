@@ -104,7 +104,7 @@ class Run(unittest.TestCase):
             with open(path, "w", encoding="utf-8") as handle:
                 handle.write(f"#!/bin/sh\necho $XDG_STATE_HOME > {self.base}/called\n[ $1 = exec ] && {{ {answer}; }}\n"
                              f"echo '{listed}'\n")
-            os.chmod(path, 0o755)
+            os.chmod(path, 0o700)
 
     def core(self):
         """The lock file of a running herdr-core."""

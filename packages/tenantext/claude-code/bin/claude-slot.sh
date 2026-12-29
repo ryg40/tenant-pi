@@ -11,7 +11,7 @@
 #   Its command starts plain `claude`. So one login is never used from two files.
 # - A non-active slot starts with CLAUDE_CONFIG_DIR=<slot folder>. Before each start, the helper links each entry of
 #   ~/.claude into the slot folder, except the login files. It copies ~/.claude.json into <slot folder>/.claude.json
-#   and keeps the oauthAccount of the slot.
+#   and keeps the oauthAccount and the folder trust of the slot.
 #
 # The `claude` on PATH starts, so a wrapper of `claude` on PATH still applies. Only a shell `exec` replaces this
 # process, so the start stays here.

@@ -12,6 +12,7 @@ import sys
 import tempfile
 import unittest
 from unittest import mock
+from caught_stderr import catch_stderr  # noqa: E402
 from harness_edition import full_edition  # noqa: E402
 
 SKILL = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -43,7 +44,7 @@ class NoModel(unittest.TestCase):
                                 mock.patch.object(spawn, "place") as place, mock.patch.object(spawn, "herdr") as herdr, \
                                 mock.patch.object(spawn, "system_prompt") as prompt, \
                                 mock.patch.object(sys, "argv", argv), \
-                                contextlib.redirect_stdout(out), contextlib.redirect_stderr(err), \
+                                contextlib.redirect_stdout(out), catch_stderr(err), \
                                 self.assertRaises(SystemExit) as exc:
                             spawn.main()
                         self.assertEqual(exc.exception.code, spawn.EXIT["invalid"])
@@ -125,7 +126,7 @@ class StartupQuestion(unittest.TestCase):
                                         write_record=lambda *a: None, set_agent_meta=lambda p, r: False,
                                         system_prompt=lambda r, cfg=None: "prompt"), \
                     mock.patch.object(spawn._common, "herdr", read), mock.patch.object(spawn.time, "sleep"), \
-                    mock.patch.object(sys, "argv", argv), contextlib.redirect_stdout(out), contextlib.redirect_stderr(err), \
+                    mock.patch.object(sys, "argv", argv), contextlib.redirect_stdout(out), catch_stderr(err), \
                     self.assertRaises(SystemExit) as exc:
                 spawn.main()
         self.assertEqual(exc.exception.code, spawn.EXIT["startup_question"])
@@ -178,7 +179,7 @@ class RoleModels(unittest.TestCase):
                                         live_agents=lambda: [], caller_coordinator=lambda app: caller,
                                         resolve_pi_model=lambda asked, timeout=60: asked if "/" in asked
                                         else "prov/" + asked), \
-                    mock.patch.object(sys, "argv", argv), contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                    mock.patch.object(sys, "argv", argv), contextlib.redirect_stdout(out), catch_stderr(err):
                 try:
                     spawn.main()
                 except SystemExit as exc:

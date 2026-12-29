@@ -21,6 +21,7 @@ SCRIPT = os.path.join(SCRIPTS, "role_set.py")
 if SCRIPTS not in sys.path:
     sys.path.insert(0, SCRIPTS)
 import role_set  # noqa: E402
+from caught_stderr import catch_stderr  # noqa: E402
 from harness_edition import full_edition, shipped  # noqa: E402
 
 # An agent beside Pi in the coordinator tests: Claude Code in the full edition, Pi in the core, which leaves out a
@@ -326,7 +327,7 @@ class RoleSetTests(unittest.TestCase):
                         mock.patch.object(role_set.spawn, "STATE_DIR", self.state_dir),
                         mock.patch.object(role_set.spawn._common, "STATE_DIR", self.state_dir),
                         mock.patch.object(role_set.spawn._common, "MACHINE_CATALOG", self.env["HERDR_SKILL_RESOURCES"]),
-                        *patches, contextlib.redirect_stdout(out), contextlib.redirect_stderr(err)):
+                        *patches, contextlib.redirect_stdout(out), catch_stderr(err)):
                 stack.enter_context(ctx)
             try: role_set.main(["--set", json.dumps(payload)])
             except SystemExit as exc: code = exc.code if isinstance(exc.code, int) else 1
@@ -1626,7 +1627,7 @@ class RoleSetTests(unittest.TestCase):
             with contextlib.ExitStack() as stack:
                 for ctx in (mock.patch.dict(os.environ, self.env, clear=True),
                             mock.patch.object(role_set, "hc", side_effect=fail_get),
-                            contextlib.redirect_stdout(out_buf), contextlib.redirect_stderr(err_buf)):
+                            contextlib.redirect_stdout(out_buf), catch_stderr(err_buf)):
                     stack.enter_context(ctx)
                 try:
                     role_set.main(["--coordinator-tokens"])
@@ -1647,7 +1648,7 @@ class RoleSetTests(unittest.TestCase):
             with contextlib.ExitStack() as stack:
                 for ctx in (mock.patch.dict(os.environ, self.env, clear=True),
                             mock.patch.object(role_set, "COORDINATOR_TOKENS_LIMIT_SECONDS", 0),
-                            contextlib.redirect_stdout(out_buf), contextlib.redirect_stderr(err_buf)):
+                            contextlib.redirect_stdout(out_buf), catch_stderr(err_buf)):
                     stack.enter_context(ctx)
                 try:
                     role_set.main(["--coordinator-tokens"])
@@ -1705,7 +1706,7 @@ class RoleSetTests(unittest.TestCase):
                 for ctx in (mock.patch.dict(os.environ, self.env, clear=True),
                             mock.patch.object(role_set, "open", side_effect=fake_open, create=True),
                             mock.patch.object(role_set.time, "monotonic", side_effect=lambda: now[0]),
-                            contextlib.redirect_stdout(out_buf), contextlib.redirect_stderr(err_buf)):
+                            contextlib.redirect_stdout(out_buf), catch_stderr(err_buf)):
                     stack.enter_context(ctx)
                 try:
                     role_set.main(["--coordinator-tokens"])
@@ -1756,7 +1757,7 @@ class RoleSetTests(unittest.TestCase):
             for ctx in (mock.patch.dict(os.environ, self.env, clear=True),
                         mock.patch.object(role_set.spawn, "STATE_DIR", self.state_dir),
                         mock.patch.object(role_set.spawn._common, "STATE_DIR", self.state_dir),
-                        *patches, contextlib.redirect_stdout(out), contextlib.redirect_stderr(err)):
+                        *patches, contextlib.redirect_stdout(out), catch_stderr(err)):
                 stack.enter_context(ctx)
             try:
                 role_set.main(["--coordinator-tokens"])
@@ -1928,7 +1929,7 @@ class RoleSetTests(unittest.TestCase):
                         mock.patch.object(role_set.spawn, "STATE_DIR", self.state_dir),
                         mock.patch.object(role_set.spawn._common, "STATE_DIR", self.state_dir),
                         mock.patch.object(role_set.spawn._common, "MACHINE_CATALOG", self.env["HERDR_SKILL_RESOURCES"]),
-                        *patches, contextlib.redirect_stdout(out), contextlib.redirect_stderr(err)):
+                        *patches, contextlib.redirect_stdout(out), catch_stderr(err)):
                 stack.enter_context(ctx)
             try: role_set.main(argv)
             except SystemExit as exc: code = exc.code if isinstance(exc.code, int) else 1
@@ -2201,7 +2202,7 @@ class RoleSetTests(unittest.TestCase):
                 mock.patch.object(role_set.spawn, "role_models_in_force",
                                   return_value={"roles": roles, "kind": "test", "where": "test"}), \
                 mock.patch.object(role_set.spawn.shutil, "which", lambda name: f"/bin/{name}"), \
-                contextlib.redirect_stderr(err):
+                catch_stderr(err):
             try:
                 launch, _ = role_set.spawn.check_role_models(opts, role_set.load_roles_config(), None)
                 role_set.spawn.check_table_account(launch, False)

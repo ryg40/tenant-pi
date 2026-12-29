@@ -126,15 +126,15 @@ What Google says about the plan in other apps ([page of Google](https://aistudio
 
 A fork of Pi, or another app built on its packages, needs its own Google client: the client in Pi is approved for Pi only (README of Pi 1.12.0, "Forks and the Google AI Ultra plan sign-in").
 
+The usage display `google-ultra-usage` of the kit is on by default. After your first login in a profile, it starts at the next start of Pi or after `/reload`. From then on, it sends the access token of the plan to the usage endpoint of Google, read-only. Google lets the named apps show the usage, but does not say whether a display like this one counts as an unofficial plugin. To keep it off from the start, write `{"enabled": false}` into `<target>/google-ultra-usage/settings.json` before the login. When Pi runs already, write the file and run `/reload` in each open session of that profile.
+
 1. Run `/login google-ai-ultra` inside Pi, or `/login`, **Sign in with an account**, **Google AI Ultra plan**.
 2. In the browser, continue with the Google account that has the plan, and allow the access.
 3. Pi shows "Google AI Ultra plan connected". Select a model with `/model`.
 
 The models of Pi 1.12.0: `gemini-helium` (the default of Pi for this provider), `gemini-4-neon`, `gemini-4-carbon`, `gemini-4-hydrogen` and `gemini-3.5-flash-lite`. The five models share one monthly allowance of the plan. When it is used up, Pi stops and shows the message of Google. Google ends the login after 7 days; then run `/login` again.
 
-The `google-ultra-usage` component of the kit shows the rest of the monthly allowance in the footer and with `/usage`. See [Google AI Ultra usage](../../packages/tenantext/docs/google-ultra-usage.md). The role set key `google/neon` of the herdr skill uses this provider with `gemini-4-neon`.
-
-The component is on by default. After the login, it sends the access token of the plan to the usage endpoint of Google, read-only. Google lets the named apps show the usage, but does not say whether a display like this one counts as an unofficial plugin. To turn it off, set `"enabled": false` in `<profile>/google-ultra-usage/settings.json` and run `/reload`.
+When it runs, the `google-ultra-usage` component shows the rest of the monthly allowance in the footer and with `/usage`. See [Google AI Ultra usage](../../packages/tenantext/docs/google-ultra-usage.md). The role set key `google/neon` of the herdr skill uses this provider with `gemini-4-neon`.
 
 ## Codex
 

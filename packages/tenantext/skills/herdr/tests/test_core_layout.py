@@ -27,6 +27,7 @@ os.environ.pop("HC_TERMINAL_ID", None)
 
 import _common  # noqa: E402
 import goal_carry  # noqa: E402
+from caught_stderr import catch_stderr  # noqa: E402
 from harness_edition import full_edition  # noqa: E402
 
 
@@ -154,7 +155,7 @@ class CoreCase(unittest.TestCase):
         with mock.patch.dict(os.environ, env, clear=True), mock.patch.object(_common, "hc", core), \
                 mock.patch.object(_common, "detect_backend", lambda pid=None: found), \
                 mock.patch.object(sys, "argv", argv), contextlib.redirect_stdout(out), \
-                contextlib.redirect_stderr(err or io.StringIO()):
+                catch_stderr(err or io.StringIO()):
             app = getattr(core, "app", FakeCore().app)  # never the app of this computer
             with mock.patch.object(module, "hc", core) if hasattr(module, "hc") else contextlib.nullcontext(), \
                     mock.patch.object(_common, "app", app), \
@@ -724,6 +725,62 @@ class StartupQuestion(CoreCase):
         core_call = lambda *a, timeout=None: (124, None, "timeout") if a[0] == "read" else plain(*a, timeout=timeout)
         err = self.run_blocked(core_call)
         self.assertIn("hc read t99", err[-2000:])
+
+
+@full_edition
+class FolderTrust(CoreCase):
+    """A claude pane in a folder that Claude Code does not trust would stop at a question: it must not start."""
+
+    def setUp(self):
+        super().setUp()
+        self.main, self.tree = os.path.join(self.home, "main"), os.path.join(self.home, "tree")
+        for args in (["init", "-q", self.main],
+                     ["-C", self.main, "-c", "user.name=t", "-c", "user.email=t", "commit", "-q", "--allow-empty", "-m", "x"],
+                     ["-C", self.main, "worktree", "add", "-q", self.tree]):
+            subprocess.run(["git", *args], check=True, capture_output=True,
+                           env=dict(os.environ, HOME=self.home, GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1"))
+
+    def spawn(self, cwd, config, *extra):
+        """(the exit code, stderr, whether a pane started) of one start with this text as ~/.claude.json."""
+        with open(os.path.join(self.home, ".claude.json"), "w") as f:
+            f.write(config if isinstance(config, str) else json.dumps(config))
+        core, err = FakeCore(terminal("t1")), io.StringIO()
+        with mock.patch.multiple(spawn, app_wait=lambda a, s, **kw: "idle", system_prompt=lambda r, cfg=None: "prompt"), \
+                mock.patch.dict(os.environ, CLAUDE_CONFIG_DIR="", CLAUDE_CODE_SANDBOXED="", XDG_STATE_HOME=""), \
+                mock.patch.object(spawn, "herdr"), \
+                mock.patch.object(spawn.shutil, "which", side_effect=lambda name: f"/fixture/{name}"):
+            code, _ = self.run_main(spawn, core, terminal("t1"), ["spawn.py", "--harness", "claude", "--role", "worker",
+                                                                  "--model", "m", "--cwd", cwd, *extra], err)
+        return code, err.getvalue(), bool(core.did("run"))
+
+    def trusting(self, *folders):
+        return {"projects": {os.path.realpath(path): {"hasTrustDialogAccepted": True} for path in folders}}
+
+    def test_a_folder_without_trust_starts_nothing_and_the_message_names_it(self):
+        # The trust of the folder above does not cover a repository below it.
+        for extra in ((), ("--dry-run",)):
+            with self.subTest(extra=extra):
+                code, err, started = self.spawn(self.tree, self.trusting(self.home), *extra)
+                self.assertEqual((code, started), (spawn.EXIT["invalid"], False))
+                self.assertIn(os.path.realpath(self.tree), err)
+
+    def test_a_worktree_of_a_trusted_main_checkout_starts(self):
+        self.assertEqual(self.spawn(self.tree, self.trusting(self.main))[::2], (0, True))
+
+    def test_a_configuration_that_cannot_be_read_starts_as_before(self):
+        for config in ("", "{", "[]", "{}", {"projects": []}):
+            with self.subTest(config=config):
+                self.assertEqual(self.spawn(self.tree, config)[::2], (0, True))
+
+    def test_a_trust_that_only_the_slot_copy_has_counts_for_that_account(self):
+        store = os.path.join(self.home, ".local", "state", "claude-accounts")
+        os.makedirs(os.path.join(store, "2"))
+        for path, data in (("state.json", {"active": "1"}), ("2/.claude.json", self.trusting(self.main))):
+            with open(os.path.join(store, path), "w") as f:
+                json.dump(data, f)
+        for account, started in (("2", True), ("1", False)):
+            with self.subTest(account=account):
+                self.assertEqual(self.spawn(self.tree, self.trusting(), "--account", account)[2], started)
 
 
 class Records(CoreCase):

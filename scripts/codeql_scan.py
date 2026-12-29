@@ -224,7 +224,7 @@ def scan_edition(codeql_bin, root, commit, edition, *, work_dir, sarif_dir, exte
     if export_dir == Path(root).resolve():
         raise ScanError("export directory must not be the checkout root")
     default_results = []
-    extended_counts = Counter()
+    extended_results = []
     try:
         export_publish_set(root, commit, edition, export_dir)
         for lang, pack in LANGUAGES:
@@ -264,13 +264,12 @@ def scan_edition(codeql_bin, root, commit, edition, *, work_dir, sarif_dir, exte
                         f"--threads={threads}",
                     ]
                     run_codeql(ext_cmd, cwd=work_dir, label=f"database analyze security-extended ({edition}, {lang})")
-                    for rule, _, _ in parse_sarif(ext_sarif):
-                        extended_counts[rule] += 1
+                    extended_results.extend(parse_sarif(ext_sarif))
             finally:
                 shutil.rmtree(db_dir, ignore_errors=True)
     finally:
         shutil.rmtree(export_dir, ignore_errors=True)
-    return sorted(default_results), extended_counts
+    return sorted(default_results), sorted(extended_results)
 
 
 def build_parser():
@@ -282,7 +281,7 @@ def build_parser():
     parser.add_argument("--bundle", default=None,
                         help=f"unpacked CodeQL bundle directory (default: ~/.cache/codeql/v{CODEQL_VERSION}/codeql)")
     parser.add_argument("--extended", action="store_true",
-                        help="also run security-extended and print counts per rule (never changes exit code)")
+                        help="also run security-extended and print its results by rule (never changes exit code)")
     return parser
 
 
@@ -303,7 +302,7 @@ def main(argv=None, root=ROOT):
             sarif_dir = out_dir if out_dir is not None else (work_dir / "sarif")
             sarif_dir.mkdir(parents=True, exist_ok=True)
             for edition in editions:
-                results, ext_counts = scan_edition(
+                results, ext_results = scan_edition(
                     codeql_bin, Path(root), commit, edition,
                     work_dir=work_dir, sarif_dir=sarif_dir,
                     extended=args.extended, threads=threads,
@@ -312,9 +311,13 @@ def main(argv=None, root=ROOT):
                     print(f"{rule} {path}:{line}", flush=True)
                 print(f"edition {edition}: {len(results)} result(s)", flush=True)
                 if args.extended:
-                    print(f"extended {edition}: {sum(ext_counts.values())} result(s)", flush=True)
-                    for rule, count in sorted(ext_counts.items(), key=lambda kv: (-kv[1], kv[0])):
-                        print(f"  {rule}: {count}", flush=True)
+                    print(f"extended {edition}: {len(ext_results)} result(s)", flush=True)
+                    counts = Counter(rule for rule, _, _ in ext_results)
+                    for name, count in sorted(counts.items(), key=lambda kv: (-kv[1], kv[0])):
+                        print(f"  {name}: {count}", flush=True)
+                        for rule, path, line in ext_results:
+                            if rule == name:
+                                print(f"    {rule} {path}:{line}", flush=True)
                 total += len(results)
         return EXIT_FINDINGS if total > 0 else EXIT_CLEAN
     except BundleError as exc:

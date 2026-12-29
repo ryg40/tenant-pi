@@ -91,6 +91,20 @@ function check() {
 	return { live: false, dir, main, mainJson, slotJson };
 }
 
+/**
+ * `projects` of the new slot copy: that of ~/.claude.json, plus each folder trust that the slot copy holds. Such a trust
+ * is the answer of the user in a pane of this account, which ~/.claude.json does not know, or an earlier copy from
+ * ~/.claude.json. The two look the same, so a trust that the user takes back in ~/.claude.json stays here.
+ */
+function projectsWithTrust(mainProjects, slotProjects) {
+	const trusted = Object.entries(record(slotProjects) ?? {}).filter(([, entry]) => record(entry)?.hasTrustDialogAccepted === true);
+	if (!trusted.length) return mainProjects;
+	const projects = record(mainProjects) ?? {};
+	// Object.fromEntries makes an own key of each path, also of `__proto__`.
+	return { ...projects, ...Object.fromEntries(trusted.map(([path]) =>
+		[path, { ...(Object.hasOwn(projects, path) ? record(projects[path]) : undefined), hasTrustDialogAccepted: true }])) };
+}
+
 /** Link each shared entry of ~/.claude into the slot folder, remove the dead links into ~/.claude, write .claude.json. */
 function mirror({ dir, main, mainJson, slotJson }) {
 	for (const entry of readdirSync(main)) {
@@ -111,7 +125,9 @@ function mirror({ dir, main, mainJson, slotJson }) {
 		if (!lstatSync(dst).isSymbolicLink() || existsSync(dst)) continue;
 		if (readlinkSync(dst).startsWith(`${main}/`)) rmSync(dst, { force: true });
 	}
-	writeAtomic(join(dir, ".claude.json"), { ...slotJson, ...mainJson, oauthAccount: slotJson.oauthAccount });
+	const next = { ...slotJson, ...mainJson, oauthAccount: slotJson.oauthAccount };
+	if (Object.hasOwn(mainJson, "projects")) next.projects = projectsWithTrust(mainJson.projects, slotJson.projects);
+	writeAtomic(join(dir, ".claude.json"), next);
 }
 
 try {

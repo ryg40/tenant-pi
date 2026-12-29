@@ -18,6 +18,11 @@
  *   - in a coordinator terminal of the Herdr app with a context limit: the next row at the right, `handoff 231k / 315k`,
  *     the context now and the limit of the order to hand off (handoffRow of shared/handoff-row.ts)
  *
+ * agy starts this command on each change of its state, with 300 ms between two starts, and drops the run before it. So
+ * in each session a full run starts at most one time in 2 seconds. While the agent works, the calls in between print the
+ * rows of the last full run. Each other call with a new input waits for its own full run, at most 4 seconds, and then
+ * prints the plain line: agy may not call again for a long time (see statusLine).
+ *
  * The script never opens <gemini>/antigravity-cli/settings.json or a login file of agy; antigravitySignInMtime of
  * antigravity.ts only calls statSync on the sign-in file. The transcript must be a regular file, not a link; below
  * ~/.gemini/antigravity-cli/ only brain/<id>/.system_generated/logs/transcript.jsonl is read (see scanTranscript and
@@ -76,6 +81,167 @@ const isDir = path => { try { return statSync(path).isDirectory(); } catch { ret
 const isFile = path => { try { return statSync(path).isFile(); } catch { return false; } };
 // A module of tenantext, by its path below the package folder.
 const load = rel => import(pathToFileURL(join(TENANTEXT, rel)).href);
+/** The plain line when tenantext cannot render: agy, the model, the used context percent and the folder name. */
+// eslint-disable-next-line no-control-regex
+const ANSI = /\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[@-Z\\-_])|\x9b[0-?]*[ -/]*[@-~]/g;
+// eslint-disable-next-line no-control-regex
+const printable = value => String(value ?? "").replace(ANSI, "").replace(/[\x00-\x1f\x7f-\x9f\u2028\u2029]/g, "").trim();
+export function fallbackLine(raw, cwd = process.cwd()) {
+  try {
+    const input = String(raw ?? "").trim() ? JSON.parse(raw) : {};
+    const model = printable(input.model?.display_name || input.model?.id) || "agy";
+    const pct = num(input.context_window?.used_percentage);
+    const dir = printable(basename(String(input.workspace?.current_dir || input.cwd || cwd))) || "?";
+    return `agy · ${model}${pct !== undefined ? ` · ${Math.round(pct)}%` : ""} · ${dir}`;
+  } catch {
+    return "agy";
+  }
+}
+
+// --- The lower limit --------------------------------------------------------------------------------------------
+
+// The least time between the starts of two full runs of a session; the greatest age of rows that a call prints while the
+// agent works; the longest life of a full run and of its claim; the longest wait of a call (agy ends a command after 5 s).
+const RUN_PAUSE_MS = 2000, ROWS_AGE_MS = 10_000, RUN_LIFE_MS = 60_000, CALL_WAIT_MS = 4000;
+const PARENT = process.ppid;
+const COLOR = process.env.NO_COLOR === undefined && process.env.TERM !== "dumb";
+const sha256 = text => createHash("sha256").update(text).digest("hex");
+/** The ID of the session, else its terminal: agy sends empty IDs before the first prompt. undefined without both. */
+function identity(input) {
+  const id = input.session_id || input.conversation_id, terminal = process.env.HC_TERMINAL_ID || process.env.HERDR_PANE_ID;
+  return id ? String(id) : terminal ? `terminal:${terminal}` : undefined;
+}
+function sessionBase(input) {
+  const id = identity(input) ?? "unknown", name = id.replace(/[^A-Za-z0-9_-]/g, "_");
+  return join(CACHE, `agy-session-${name === id ? id : `${name}-${sha256(id).slice(0, 8)}`}`);
+}
+const themeOf = input => process.env.PI_FOOTER_THEME || (String(input.theme ?? "dark").startsWith("light") ? "light" : "dark");
+/** What the rows depend on beside the numbers; the goal, handoff and watch rows are those of the terminal. undefined when only the tty knows the width: then no saved rows fit. */
+function viewOf(input) {
+  const width = knownWidth(input);
+  return width && JSON.stringify([width, themeOf(input), COLOR, input.workspace?.current_dir || input.cwd || process.cwd(),
+    mapAgentState(input.agent_state, "?"), process.env.HC_TERMINAL_ID || "", process.env.HERDR_PANE_ID || ""]);
+}
+/** The size and time of the transcript: agy can write it with no change of the input. */
+function transcriptMark(input) {
+  try { const { size, mtimeMs } = statSync(transcriptPath(input.transcript_path)); return `${size}:${mtimeMs}`; } catch { return ""; }
+}
+
+/**
+ * The claim of the last full run: its start, and busy while its process lives, at most RUN_LIFE_MS. undefined with no
+ * claim. A claim without content is broken, or another call writes it now: its file time is the start.
+ */
+function readClaim(path) {
+  const claim = readJson(path);
+  if (num(claim?.at) === undefined) try { return { at: statSync(path).mtimeMs, busy: false }; } catch { return undefined; }
+  let busy = Number.isInteger(claim.pid) && claim.pid > 0 && Math.abs(Date.now() - claim.at) < RUN_LIFE_MS;
+  if (busy) try { process.kill(claim.pid, 0); } catch (error) { busy = error?.code === "EPERM"; }
+  return { at: claim.at, busy };
+}
+
+/**
+ * Take the claim with an exclusive create: true; false when another call was first; undefined when it cannot be written.
+ * Two calls that both find a dead claim can remove and take it one after the other. That costs at most one more run: a
+ * run that the claim does not name saves nothing.
+ */
+function takeClaim(path, at, dead) {
+  try {
+    mkdirSync(CACHE, { recursive: true, mode: 0o700 });
+    if (dead) rmSync(path, { force: true });
+    writeFileSync(path, JSON.stringify({ pid: process.pid, at }), { flag: "wx", mode: 0o600 });
+    return true;
+  } catch (error) { return error?.code === "EEXIST" ? false : undefined; }
+}
+
+/** Write the session cache. A run of statusLine adds its rows, only while the claim names it, and then ends the claim. */
+function saveSession(path, cache, run, rows) {
+  if (run && readJson(run.claim)?.pid !== process.pid) return;
+  try {
+    writeJson(path, run ? { ...cache, run: { at: run.at, view: run.view, mark: run.mark, rows } } : cache);
+    // Without saved rows the claim stays: its start counts for the limit.
+    if (run) unlinkSync(run.claim);
+  } catch { /* optional */ }
+}
+
+/**
+ * Do the full run in a process of its own, because agy can end this one before the rows are saved. Its output, "" when
+ * it failed or took longer than wait; undefined when it did not start.
+ */
+async function startRun(job, wait) {
+  let child;
+  try {
+    child = spawn(process.execPath, ["--no-warnings", SELF, "--render"],
+      { detached: true, stdio: ["pipe", "pipe", process.env.PI_FOOTER_DEBUG ? "inherit" : "ignore"] });
+  } catch { return undefined; }
+  const failed = new Promise(done => child.once("error", () => done("")));
+  if (!child.pid) return undefined;
+  child.stdin.on("error", () => {});
+  child.stdin.end(JSON.stringify(job));
+  let text = "";
+  child.stdout.setEncoding("utf8").on("data", chunk => { text += chunk; });
+  const ended = new Promise(done => child.stdout.once("end", () => done(text)));
+  return Promise.race([ended, failed, new Promise(done => setTimeout(done, wait, ""))]);
+}
+
+/**
+ * The text of one call. It prints saved rows at once only when they have the same view, and
+ *   - the agent works, and the last full run is at work or started less than RUN_PAUSE_MS ago: agy calls again at the
+ *     end of the turn, and that call corrects the rows. A session that ends before it keeps the old rows; or
+ *   - the input and the transcript are the same too, no run is at work and the last one started less than RUN_PAUSE_MS ago.
+ * Each other call can be the last one for a long time. It waits for the end of the run at work and of the pause, and then
+ * does the full run. After CALL_WAIT_MS it prints the saved rows of the same view, of any age, only when the agent works or
+ * the input and the transcript are the same. Else it prints the plain line of its own input: possibly no call follows.
+ * undefined: no identity or no claim is possible, and this process does the full run.
+ */
+async function statusLine(raw) {
+  let input;
+  try { input = JSON.parse(raw); } catch { return undefined; }
+  if (!input || typeof input !== "object" || !identity(input)) return undefined;
+  const base = sessionBase(input), path = `${base}.run`, view = viewOf(input), digest = sha256(raw);
+  const working = mapAgentState(input.agent_state) === "working";
+  const lastRun = () => { const stored = readJson(`${base}.json`); return stored?.version === CACHE_VERSION ? stored.run : undefined; };
+  // Also true for a start in the near future: the clock can move back.
+  const within = (at, limit) => Math.abs(Date.now() - at) < limit;
+  const begun = performance.now(), first = lastRun()?.at;
+  for (;;) {
+    // The claim first: a run that ends between the two reads has saved its rows.
+    const claim = readClaim(path), run = lastRun(), mark = `${digest}:${transcriptMark(input)}`;
+    const busy = claim?.busy ?? false, pause = within(claim?.at, RUN_PAUSE_MS) || within(run?.at, RUN_PAUSE_MS);
+    const rows = view && run?.view === view && typeof run.rows === "string" && run.rows ? run.rows : undefined;
+    if (rows && working && (busy || pause) && within(run.at, ROWS_AGE_MS)) return rows;
+    if (rows && run.mark === mark && (run.at !== first || (pause && !busy))) return rows;
+    const left = CALL_WAIT_MS - (performance.now() - begun);
+    if (left <= 0) return rows && (working || run.mark === mark) ? rows : fallbackLine(raw);
+    // agy dropped this call and nobody reads its output: where sh does not replace itself, only sh got the signal.
+    if (process.ppid !== PARENT) process.exit(0);
+    if (!busy && !pause) {
+      const at = Date.now(), taken = takeClaim(path, at, claim);
+      if (taken === undefined) return undefined;
+      // Another run can start and end between the look and the claim.
+      if (taken && lastRun()?.at !== run?.at) { rmSync(path, { force: true }); continue; }
+      if (taken) {
+        const text = await startRun({ raw, at, view, mark, claim: path, caller: process.pid, width: rowWidth(input) }, left);
+        if (text !== "") return text;
+        continue;
+      }
+    }
+    await new Promise(done => setTimeout(done, 50));
+  }
+}
+
+// Run only as a command; a test imports the helpers without a run.
+const entry = (() => { try { return realpathSync(process.argv[1] ?? ""); } catch { return ""; } })();
+let RAW = "";
+// Before the first module of tenantext: most calls end here.
+if (entry === SELF && !["--report", "--refresh-quota", "--refresh-usage", "--render"].some(flag => process.argv.includes(flag))) {
+  try { RAW = readFileSync(0, "utf8"); } catch { /* no standard input */ }
+  const text = await statusLine(RAW).catch(() => undefined);
+  if (text !== undefined) {
+    await new Promise(done => process.stdout.write(text, done));
+    process.exit(0);
+  }
+}
+
 // Keep the plain fallback line available even when the kit module is missing.
 // A relocated entry can have only an older kit. Without the validator, allow an absent
 // preference only. A link, unsafe parent, unreadable path or any existing preference hides that slot.
@@ -882,7 +1048,7 @@ export function openVikingMemory(sessionId, now, agyStateDir = AGY_OV_STATE, ovS
 
 const LIGHT_INKS = { text: "88;94;108", muted: "112;118;132", dim: "140;145;158", accent: "140;84;196", success: "0;138;98", warning: "176;116;0", error: "208;62;52" };
 function footerPaint(theme, ansiPaint, plainPaint) {
-  if (process.env.NO_COLOR !== undefined || process.env.TERM === "dumb") return plainPaint;
+  if (!COLOR) return plainPaint;
   if (theme !== "light") return ansiPaint;
   return { ...ansiPaint, fg: (kind, text) => `\x1b[38;2;${LIGHT_INKS[kind] ?? LIGHT_INKS.text}m${text}\x1b[39m` };
 }
@@ -1115,14 +1281,28 @@ export function watchLine(env = process.env, now = Date.now()) {
   return `watch: ${watches.length > 3 ? `${watches.length} running, longest ${age(watches[0].seconds)}` : watches.map(w => `${w.name} ${age(w.seconds)}`).join(" · ")}`;
 }
 
-async function main(raw) {
+/** The rows of a full run, or the plain line when it fails. `run` is the job of statusLine; its rows go to the cache. */
+async function fullRun(raw, run) {
+  try { return await main(raw, run) || fallbackLine(raw); }
+  catch (error) {
+    if (process.env.PI_FOOTER_DEBUG) console.error(error);
+    const rows = fallbackLine(raw);
+    if (run) try { // The limit counts for a failed run too.
+      const path = `${sessionBase(JSON.parse(raw))}.json`, stored = readJson(path);
+      const cache = stored?.version === CACHE_VERSION ? stored : { version: CACHE_VERSION, scan: null, alerts: {} };
+      saveSession(path, cache, run, rows);
+    } catch { /* optional */ }
+    return rows;
+  }
+}
+
+async function main(raw, run) {
   const input = raw.trim() ? JSON.parse(raw) : {};
   const now = Date.now();
   const modules = await footerModules();
   const [{ layouts, defaultLayout }, { ansiPaint, plainPaint }, { alertKeys, ALERT_DECAY_MS }] = modules;
 
-  const sessionId = String(input.session_id ?? input.conversation_id ?? "unknown").replace(/[^A-Za-z0-9_-]/g, "_");
-  const cachePath = join(CACHE, `agy-session-${sessionId}.json`);
+  const cachePath = `${sessionBase(input)}.json`;
   const stored = readJson(cachePath);
   const cache = stored?.version === CACHE_VERSION ? stored : { version: CACHE_VERSION, scan: null, alerts: {} };
   const { data, context, settings } = await collect(input, now, modules, cache);
@@ -1133,9 +1313,8 @@ async function main(raw) {
   cache.alerts = Object.fromEntries(keys.map(key => [key, cache.alerts?.[key] ?? now]));
   const aged = key => now - (cache.alerts[key] ?? now) >= ALERT_DECAY_MS;
 
-  const theme = process.env.PI_FOOTER_THEME || (String(input.theme ?? "dark").startsWith("light") ? "light" : "dark");
-  const paint = footerPaint(theme, ansiPaint, plainPaint);
-  const width = rowWidth(input);
+  const paint = footerPaint(themeOf(input), ansiPaint, plainPaint);
+  const width = run?.width ?? rowWidth(input);
   const { above, below } = layouts[defaultLayout](data, context, settings, width, paint, now, aged);
   let watch;
   try { // The watch row is optional: a failure gives no row and keeps the other rows.
@@ -1171,9 +1350,8 @@ async function main(raw) {
       handoff = justify("", text, width) ?? text;
     }
   } catch { handoff = undefined; }
-  process.stdout.write([...(goal ? [goal] : []), ...(handoff ? [handoff] : []), ...above, ...below, ...(watch ? [watch] : [])].join("\n"));
-
-  try { writeJson(cachePath, cache); } catch { /* optional */ }
+  const rows = [...(goal ? [goal] : []), ...(handoff ? [handoff] : []), ...above, ...below, ...(watch ? [watch] : [])].join("\n");
+  saveSession(cachePath, cache, run, rows);
   if (now % 100 === 0) {
     try {
       for (const name of readdirSync(CACHE)) {
@@ -1182,15 +1360,17 @@ async function main(raw) {
       }
     } catch { /* ignore */ }
   }
+  return rows;
 }
 
+/** The row width that the environment or the input gives, else undefined. */
+function knownWidth(input) {
+  if (Number(process.env.PI_FOOTER_WIDTH) > 0) return Number(process.env.PI_FOOTER_WIDTH);
+  return num(input.terminal_width) > 0 ? Math.max(20, num(input.terminal_width) - 2) : undefined;
+}
 function rowWidth(input) {
   const margin = process.env.PI_FOOTER_MARGIN !== undefined ? Number(process.env.PI_FOOTER_MARGIN) || 0 : 4;
-  return Number(process.env.PI_FOOTER_WIDTH) > 0
-    ? Number(process.env.PI_FOOTER_WIDTH)
-    : num(input.terminal_width) > 0
-      ? Math.max(20, num(input.terminal_width) - 2)
-      : Math.max(20, terminalColumns() - margin);
+  return knownWidth(input) ?? Math.max(20, terminalColumns() - margin);
 }
 
 /**
@@ -1242,7 +1422,7 @@ export async function report(now = Date.now(), cwd = process.cwd()) {
     }
     const cache = { scan: last?.scan ?? null };
     const { data, context, settings } = await collect(input, now, modules, cache);
-    const id = String(input.session_id ?? input.conversation_id ?? "unknown");
+    const id = String(input.session_id || input.conversation_id || "unknown");
     const head = last
       ? `agy session lines: from the last status line of session ${id} in this folder, ${Math.max(0, Math.round((now - last.at) / 1000))}s ago.`
       : "agy session lines: no status line of agy ran in this folder. The model, token, cost, context and OpenViking session lines need a live agy session with the kit status line.";
@@ -1251,23 +1431,6 @@ export async function report(now = Date.now(), cwd = process.cwd()) {
     return `${head}\n${body}\n`;
   } finally {
     READ_ONLY = previous;
-  }
-}
-
-/** The plain line when tenantext cannot render: agy, the model, the used context percent and the folder name. */
-// eslint-disable-next-line no-control-regex
-const ANSI = /\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[@-Z\\-_])|\x9b[0-?]*[ -/]*[@-~]/g;
-// eslint-disable-next-line no-control-regex
-const printable = value => String(value ?? "").replace(ANSI, "").replace(/[\x00-\x1f\x7f-\x9f\u2028\u2029]/g, "").trim();
-export function fallbackLine(raw, cwd = process.cwd()) {
-  try {
-    const input = String(raw ?? "").trim() ? JSON.parse(raw) : {};
-    const model = printable(input.model?.display_name || input.model?.id) || "agy";
-    const pct = num(input.context_window?.used_percentage);
-    const dir = printable(basename(String(input.workspace?.current_dir || input.cwd || cwd))) || "?";
-    return `agy · ${model}${pct !== undefined ? ` · ${Math.round(pct)}%` : ""} · ${dir}`;
-  } catch {
-    return "agy";
   }
 }
 
@@ -1295,15 +1458,23 @@ async function cli(argv) {
     }
     process.exit(0);
   }
-  let raw = "";
-  try { raw = readFileSync(0, "utf8"); } catch { /* no standard input */ }
-  try { await main(raw); }
-  catch (error) {
-    if (process.env.PI_FOOTER_DEBUG) console.error(error);
-    process.stdout.write(fallbackLine(raw));
+  if (at("--render") >= 0) {
+    // The full run that statusLine started: it saves the rows, ends its claim and prints for a call that still waits.
+    process.stdout.on("error", () => {});
+    setTimeout(() => process.exit(0), RUN_LIFE_MS);
+    let text = "";
+    try {
+      const run = JSON.parse(readFileSync(0, "utf8")), claim = readJson(run.claim);
+      // Take the claim over from the call. When it names another run by now, this one is not needed.
+      if (claim?.pid === run.caller && claim.at === run.at) {
+        writeJson(run.claim, { pid: process.pid, at: run.at });
+        text = await fullRun(run.raw, run);
+      }
+    } catch (error) { if (process.env.PI_FOOTER_DEBUG) console.error(error); }
+    await new Promise(done => process.stdout.write(text, done));
+    process.exit(0);
   }
+  process.stdout.write(await fullRun(RAW));
 }
 
-// Run only as a command; a test imports the helpers without a run.
-const entry = (() => { try { return realpathSync(process.argv[1] ?? ""); } catch { return ""; } })();
 if (entry === SELF) await cli(process.argv.slice(2));

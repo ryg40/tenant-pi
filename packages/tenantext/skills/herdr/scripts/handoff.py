@@ -14,7 +14,8 @@ Usage: handoff.py --file <handoff.md> [--harness claude|pi|agy] [--account 1|2|3
    give its name of the model table). A model table that is not valid fails too, and so does a name of the model table
    whose row has a harness that this kit edition does not start. A harness that this kit edition does not start
    (_common.EDITION_HARNESSES; the core edition starts pi only) fails in --harness, in --roles and as the harness of
-   the new coordinator, and so does --account there. A failed check starts
+   the new coordinator, and so does --account there. A claude target fails
+   when Claude Code does not trust the start folder (check_target_trust). A failed check starts
    nothing. --account applies only when the harness of the new coordinator is claude, or to a model table name.
 2. Appends the open task panes of the workspace to the handoff file. A rerun replaces that section.
    With --roles (the Role models choices of the owner, from role_set.py) it also writes the section
@@ -150,6 +151,8 @@ TASK_NAME = re.compile(r"-(%s)-[0-9]+\Z" % "|".join(PANE_TASK_ROLES))
 REMOVE_SECONDS = 60
 SEND_WAIT = 60
 CLOSE_SECONDS = 180
+BEFORE_LABEL, BEFORE_MAX = "skill.before", 20  # the coordinators before a coordinator, newest first (LAYOUT.md)
+BEFORE_SECONDS = 5  # for each of its two hc calls: the owner waits for the handoff
 # watch.py --collect names a missing proof of the removal of the old pane this long after the delivery (and after the
 # --job-limit of listed work), in seconds.
 CLEANUP_CHECK = 30
@@ -3814,6 +3817,25 @@ def launch_target(opts, own_harness, app, me):
     return opts, coordinator, harness
 
 
+def check_target_trust(opts, harness, cwd):
+    """Refuse (exit usage) a claude target whose start folder Claude Code does not trust, with the line of spawn.py. It
+    changes nothing. spawn.py checks again at the launch, and it names each other cause that stops the resolution."""
+    if harness != "claude":
+        return
+    import spawn  # spawn.py does not import this module
+    saved, spawn.TABLE = spawn.TABLE, owner_table()
+    try:
+        with open(os.path.join(os.path.dirname(HERE), "roles.json"), encoding="utf-8") as f:
+            cfg = json.load(f)
+        with redirect_stderr(io.StringIO()):
+            r = spawn.resolve(spawn.apply_table(dict(opts, harness=harness, role="coordinator", interactive=False)), cfg)
+    except SystemExit:
+        return
+    finally:
+        spawn.TABLE = saved
+    spawn.check_folder_trust(r, cwd)
+
+
 def allowed_jobs(jobs, opts):
     """The jobs of `jobs` that the wait gate waits for: a job whose PID the owner allows (--allow-jobs) is out, and one
     line names it with the word of the owner."""
@@ -3878,6 +3900,39 @@ def clear_handoff_tag(data, pane, name):
              f"Keep the attempt and journal. Inspect --reconcile --attempt {data['attempt']}.")
 
 
+def refuse_constant(text):
+    """For json.loads: NaN and Infinity are no JSON, and the new label cannot hold them."""
+    raise ValueError(f"{text} is not JSON")
+
+
+def label_predecessors(data, pane):
+    """Name the coordinators before the new one in the label `skill.before` of its terminal: the old coordinator, then
+    the entries of its own label. Only after the commit, so a rollback never has a label to take away. The old terminal
+    still lives here. A fault prints one warning line and never stops the handoff."""
+    try:
+        old = data["old"]
+        state, term = core_get(old["pane"], timeout=BEFORE_SECONDS)
+        if state != "ok" or term.get("created_ms") != old["created_ms"]:
+            raise ValueError(f"cannot read {old['pane']} as the old terminal")
+        try:
+            earlier = json.loads((term.get("labels") or {}).get(BEFORE_LABEL) or "[]",
+                                 parse_constant=refuse_constant)
+        except (TypeError, ValueError):
+            earlier = []
+        if not isinstance(earlier, list) or not all(isinstance(entry, dict) for entry in earlier):
+            earlier = []
+        chat = (term.get("records") or {}).get("desktop-chat") or {}
+        entry = {"address": old["pane"], "created_ms": old["created_ms"], "name": term.get("name") or "",
+                 "app": chat.get("app") or "", "session": chat.get("title") or "", "file": chat.get("msg") or "",
+                 "until_ms": int(time.time() * 1000)}
+        value = json.dumps([entry, *earlier][:BEFORE_MAX], separators=(",", ":"), allow_nan=False)
+        code, reply, _ = hc("label", pane, f"{BEFORE_LABEL}={value}", timeout=BEFORE_SECONDS)
+        if code or core_error_kind(reply):
+            raise OSError(f"hc label: exit {code}")
+    except Exception as exc:  # noqa: BLE001 - the label never stops a handoff
+        warn(f"warning: cannot confirm the label {BEFORE_LABEL} on {pane} ({type(exc).__name__}: {exc}).")
+
+
 def transfer(opts, found, me, workspace, own_harness, saved, old_record, if_open=None):
     """`if_open` gets the attempt after its commit: the caller prints its goal note when the old pane can stay open."""
     if_open = [] if if_open is None else if_open
@@ -3888,6 +3943,7 @@ def transfer(opts, found, me, workspace, own_harness, saved, old_record, if_open
     # The options as the call gave them: the check runs again after the waits, on the choice and the table of then.
     asked, target_app = opts, dict(old_record, address=me) if on_core else None
     opts, coordinator, harness = launch_target(asked, own_harness, target_app, me)
+    check_target_trust(opts, harness, start_folder(found, me))
 
     # On herdr-core: inspect long commands of the own agent. Unsupported shell-parent sessions, gated outputs, or
     # failed watchdog preparation fall back to the bounded pre-transfer wait gate before spawning anything.
@@ -3978,6 +4034,7 @@ def transfer(opts, found, me, workspace, own_harness, saved, old_record, if_open
     try:
         lines = core_open_panes(workspace, me) if on_core else open_panes(workspace, me)
         opts, coordinator, harness = launch_target(asked, own_harness, target_app, me)
+        check_target_trust(opts, harness, start_folder(found, me))
         if opts["target_word"] and not coordinator:
             print("the handoff file carries no coordinator choice: the words of the owner name no model, so the model "
                   "comes from models.json or the harness.", flush=True)
@@ -4077,6 +4134,7 @@ def transfer(opts, found, me, workspace, own_harness, saved, old_record, if_open
                     carry_goal(on_core, data, own_harness, agent)
                     if on_core:
                         clear_handoff_tag(data, pane, name)
+                        label_predecessors(data, pane)
                 finish_attempt(data, "failed", str(exc))
                 owner = f"Only {pane} owns the work." if state == "committed" else "Ownership is unknown."
                 fail(f"Commit error: {exc}. {owner} No work prompt or close sent. "
@@ -4096,6 +4154,7 @@ def transfer(opts, found, me, workspace, own_harness, saved, old_record, if_open
     goal = carry_goal(on_core, data, own_harness, agent)
     if on_core:
         clear_handoff_tag(data, pane, name)
+        label_predecessors(data, pane)
     outcome = None
     withdrawn = False
     status = "failed"

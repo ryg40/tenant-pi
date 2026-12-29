@@ -78,7 +78,7 @@ function host(home: string, name: string, program = entry) {
 }
 
 /** A stand-in for herdr-core: it knows `panes`, and `later` from the moment at which the order is written, and writes the address of each send to `sent`, its message to `sent-text`. */
-function core(home: string, panes: { address: string; where: string; state: string; input: string; panel?: string[]; started?: boolean | string; created?: number; space?: string }[], later = panes) {
+function core(home: string, panes: { address: string; where: string; state: string; input: string; panel?: string[]; started?: boolean | string; created?: number; space?: string; cwd?: string }[], later = panes) {
 	const sent = join(home, "sent");
 	writeFileSync(sent, "");
 	writeFileSync(join(home, "bin/herdr-core"), `#!${process.execPath}
@@ -87,7 +87,7 @@ const [command, ...args] = process.argv.slice(2);
 const pane = panes.find(row => args.includes(row.address));
 const rule = "─".repeat(40);
 const reply = {
-	ls: () => ({ terminals: (args.some(word => /^skill\\.role=(?!coordinator$)/.test(word)) ? [] : panes).map(row => ({ address: row.address, where: row.where, state: "live", agent: "claude-code" })) }),
+	ls: () => ({ terminals: (args.some(word => /^skill\\.role=(?!coordinator$)/.test(word)) ? [] : panes).map(row => ({ address: row.address, where: row.where, state: "live", agent: "claude-code", cwd: row.cwd })) }),
 	get: () => ({ state: "live", created_ms: pane.created ?? 1, labels: { "skill.role": "coordinator", ...pane.space && { "herdr.space": pane.space } }, status: { app: "claude-code", state: pane.state } }),
 	read: () => ({ complete: true, text: ["history", ...(pane.panel ?? []), rule, "❯ " + pane.input, rule, "footer"].join("\\n") }),
 	send: () => { require("node:fs").appendFileSync(${JSON.stringify(sent)}, pane.address + "\\n"); require("node:fs").appendFileSync(${JSON.stringify(`${sent}-text`)}, args.at(-1) + "\\n"); return { started: pane.started ?? true }; },
@@ -150,6 +150,17 @@ test("only a coordinator of the scope with an empty input and no question gets t
 	assert.equal(given.status, 0, given.stdout + given.stderr);
 	assert.deepEqual(sent(), ["t1"]);
 	for (const address of ["t2", "t3", "other/t5", "t6"]) assert.match(given.stdout, new RegExp(`Not told: alpha \\(${address}\\)`));
+});
+
+test("a project is also the folder name of the main checkout, from a folder in it and from a linked worktree", (t) => {
+	const { home, typed } = scratch(t);
+	const main = join(home, "alpha"), linked = join(home, "topic"), other = join(home, "beta");
+	for (const dir of [join(main, ".git/worktrees/topic"), join(main, "docs"), linked, join(other, ".git")]) mkdirSync(dir, { recursive: true });
+	writeFileSync(join(linked, ".git"), `gitdir: ${join(main, ".git/worktrees/topic")}\n`);
+	const sent = core(home, [join(main, "docs"), linked, other, home].map((cwd, i) => ({ address: `t${i + 1}`, where: "space / 1", state: "idle", input: "", cwd })));
+	const given = typed("yes", "add", "--project", "alpha", "use plain words");
+	assert.equal(given.status, 0, given.stdout + given.stderr);
+	assert.deepEqual(sent().sort(), ["t1", "t2"]);
 });
 
 test("after the yes, only the coordinators that are still the same terminals in the same space get the message", (t) => {

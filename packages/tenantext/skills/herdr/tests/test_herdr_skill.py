@@ -23,6 +23,7 @@ os.environ["HERDR_SKILL_RESOURCES"] = os.path.join(os.environ["HERDR_SKILL_STATE
 os.environ.pop("HC_TERMINAL_ID", None)
 
 import _common  # noqa: E402
+from caught_stderr import catch_stderr  # noqa: E402
 from harness_edition import full_edition, shipped  # noqa: E402
 
 spec = importlib.util.spec_from_file_location("spawn", os.path.join(SKILL, "scripts", "spawn.py"))
@@ -33,7 +34,8 @@ spec = importlib.util.spec_from_file_location("ask", os.path.join(SKILL, "script
 ask = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(ask)
 
-CFG = json.load(open(os.path.join(SKILL, "roles.json"), encoding="utf-8"))
+with open(os.path.join(SKILL, "roles.json"), encoding="utf-8") as _roles:
+    CFG = json.load(_roles)
 
 
 def opts(**kw):
@@ -179,7 +181,7 @@ class ModelDefaults(IsolatedConfig):
             with self.subTest(data=data):
                 self.write_models(data)
                 err = io.StringIO()
-                with contextlib.redirect_stderr(err), self.assertRaises(SystemExit) as exc:
+                with catch_stderr(err), self.assertRaises(SystemExit) as exc:
                     spawn.resolve(opts(harness="claude", role="worker"), CFG)
                 self.assertEqual(exc.exception.code, 2)
                 self.assertIn(self.models_path, err.getvalue())
@@ -191,7 +193,7 @@ class ModelDefaults(IsolatedConfig):
             with open(self.models_path, "wb") as f:
                 f.write(content)
             err = io.StringIO()
-            with contextlib.redirect_stderr(err), self.assertRaises(SystemExit) as exc:
+            with catch_stderr(err), self.assertRaises(SystemExit) as exc:
                 spawn.resolve(opts(), CFG)
             self.assertEqual(exc.exception.code, 2)
             self.assertIn(self.models_path + ": ", err.getvalue())
@@ -208,7 +210,7 @@ class ModelDefaults(IsolatedConfig):
             with mock.patch.multiple(spawn, require_herdr_env=lambda: None,
                                      ensure_layout_readonly=lambda: me, live_agents=lambda: []), \
                     mock.patch.object(sys, "argv", ["spawn.py", "--harness", "claude", "--role", role, "--dry-run"]), \
-                    contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                    contextlib.redirect_stdout(out), catch_stderr(err):
                 spawn.main()
             results[role] = json.loads(out.getvalue())
         self.assertEqual(results["scout"]["model_source"], "models.json")
@@ -349,7 +351,8 @@ class Launch(IsolatedConfig):
         r = spawn.resolve(opts(harness="claude", role="researcher", strict=True), CFG)
         args = spawn.native_args(r, CFG, False, "t-researcher-1", write=True)
         self.assertIn("--strict-mcp-config", args)
-        self.assertEqual(json.load(open(args[args.index("--mcp-config") + 1])), {"mcpServers": {}})
+        with open(args[args.index("--mcp-config") + 1]) as f:
+            self.assertEqual(json.load(f), {"mcpServers": {}})
         self.assertNotIn("mcp__", args[args.index("--allowedTools") + 1])
 
     @full_edition
@@ -358,7 +361,8 @@ class Launch(IsolatedConfig):
         with mock.patch.object(_common, "MACHINE_CATALOG", example):
             r = spawn.resolve(opts(harness="claude", role="researcher"), CFG)
             args = spawn.native_args(r, CFG, False, "t-researcher-1", write=True)
-            config = json.load(open(args[args.index("--mcp-config") + 1]))
+            with open(args[args.index("--mcp-config") + 1]) as f:
+                config = json.load(f)
             helper = os.path.expanduser("~/.agents/skills/herdr/scripts/mcp-bearer-helper.sh DONSETCH_HTTP_TOKEN")
             self.assertEqual(config, {"mcpServers": {"donsetch": {
                 "type": "http", "url": "http://127.0.0.1:8766/mcp", "headersHelper": helper}}})
@@ -384,7 +388,8 @@ class Launch(IsolatedConfig):
             args = spawn.native_args(spawn.resolve(opts(harness="claude", role="researcher"), CFG), CFG,
                                      False, "t-researcher-1", write=True)
         config_path = args[args.index("--mcp-config") + 1]
-        config = json.load(open(config_path, encoding="utf-8"))
+        with open(config_path, encoding="utf-8") as f:
+            config = json.load(f)
         self.assertNotIn("headersHelper", config["mcpServers"]["plain"])
         self.assertEqual(config["mcpServers"]["auth"]["headersHelper"], "/tmp/herdr-home/helper.sh TOKEN")
 
@@ -480,11 +485,13 @@ class Launch(IsolatedConfig):
         for entry in shipped.values():
             self.assertNotEqual(entry.get("kind"), "mcp")
             self.assertFalse(entry.get("locations"))
-        example = json.load(open(os.path.join(SKILL, "resources.local.example.json"), encoding="utf-8"))
+        with open(os.path.join(SKILL, "resources.local.example.json"), encoding="utf-8") as f:
+            example = json.load(f)
         self.assertEqual(sorted(example["resources"]), ["desktop-browser", "donsetch"])
 
     def test_the_catalog_names_no_host(self):
-        text = open(os.path.join(SKILL, "resources.json"), encoding="utf-8").read()
+        with open(os.path.join(SKILL, "resources.json"), encoding="utf-8") as f:
+            text = f.read()
         for entry in json.loads(text)["resources"].values():
             for location in entry.get("locations", []):
                 if "file" in location:
@@ -1028,7 +1035,7 @@ class Roles253(IsolatedConfig):
                                 mock.patch.object(spawn, "place") as place, \
                                 mock.patch.object(spawn, "herdr") as herdr, \
                                 mock.patch.object(sys, "argv", argv), \
-                                contextlib.redirect_stdout(out), contextlib.redirect_stderr(err), \
+                                contextlib.redirect_stdout(out), catch_stderr(err), \
                                 self.assertRaises(SystemExit) as exc:
                             spawn.main()
                         self.assertEqual(exc.exception.code, 2)
@@ -1042,7 +1049,7 @@ class Roles253(IsolatedConfig):
         path = self.write_catalog(["unknown"])
         err = io.StringIO()
         with mock.patch.object(_common, "SKILL_DIR", os.path.dirname(path)), \
-                contextlib.redirect_stderr(err), self.assertRaises(SystemExit) as exc:
+                catch_stderr(err), self.assertRaises(SystemExit) as exc:
             _common.load_catalog()
         self.assertEqual(exc.exception.code, 2)
         self.assertIn(path + ": resources.example.roles must be a list of known role names:", err.getvalue())

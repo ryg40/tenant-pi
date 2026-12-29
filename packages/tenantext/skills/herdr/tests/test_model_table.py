@@ -14,6 +14,7 @@ import tempfile
 import time
 import unittest
 
+from caught_stderr import catch_stderr  # noqa: E402
 from harness_edition import full_edition
 from unittest import mock
 
@@ -80,7 +81,7 @@ def run_spawn(home, *args, table=TABLE, entries=None, models=None, handoff=None,
             mock.patch.object(spawn.subprocess, "run", lambda *a, **k: mock.Mock(returncode=0, stderr="", stdout="".join(
                 f"slug-model-{e}\tSlug {e}\n" for e in ("low", "medium", "high")))), \
             mock.patch.object(sys, "argv", ["spawn.py", "--role", "worker", "--cwd", home, "--dry-run", *args]), \
-            contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            contextlib.redirect_stdout(out), catch_stderr(err):
         try:
             spawn.main()
         except SystemExit as exc:

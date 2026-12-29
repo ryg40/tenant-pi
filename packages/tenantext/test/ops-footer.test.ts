@@ -658,6 +658,12 @@ test("configured secrets and credential paths never enter rendered rows or repor
     const report = detailedReport(data, contextStub(), NOW);
     const rows = render(data, contextStub(), 200).join("\n");
     assert.ok(!report.includes("secret-example-123")); assert.ok(!rows.includes("secret-example-123"));
+    // Only digits: a count in a TOKEN variable, still a secret under each other name.
+    for (const [key, value, hidden] of [["OPS_TEST_TOKEN_BUDGET", "73519", false], ["OPS_TEST_TOKEN", "x73519", true], ["OPS_TEST_PASSWORD", "73519", true],
+      ["OPS_TEST_API_KEY", "73519", true], ["OPS_TEST_AUTHORIZATION", "73519", true], ["OPS_TEST_TOKEN_SECRET", "73519", true]] as const) {
+      process.env[key] = value;
+      try { assert.equal(safeText(`run-${value}`), hidden ? "[redacted]" : `run-${value}`, key); } finally { delete process.env[key]; }
+    }
   } finally { delete process.env.OPS_TEST_SECRET; }
 });
 test("health checks time out even if the fetch implementation ignores abort", async () => {

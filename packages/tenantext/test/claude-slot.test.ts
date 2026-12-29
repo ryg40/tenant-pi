@@ -207,6 +207,24 @@ test("an upgrade to ~/.claude and ~/.claude.json reaches claude2 and claude3 at 
 	} finally { f.done(); }
 });
 
+test("a folder trust given in a pane of the other slot stays at its next start, and ~/.claude.json wins for all else", () => {
+	const f = fixtureHome("1");
+	try {
+		const slotFile = join(f.store, "2", ".claude.json"), mainFile = join(f.home, ".claude.json");
+		const trust = { hasTrustDialogAccepted: true };
+		f.json(slotFile, { oauthAccount: account("slot2"), projects: {
+			"/both": { ...trust, lastCost: 1 }, "/slot": { ...trust, lastCost: 1 }, "/odd": trust, "/no": { hasTrustDialogAccepted: false }, "/text": "x",
+		} });
+		const main = { oauthAccount: account("slot1"), projects: { "/both": { hasTrustDialogAccepted: false, lastCost: 2 }, "/main": trust, "/odd": null } };
+		f.json(mainFile, main);
+		f.run(["2"]);
+		const slotJson = JSON.parse(readFileSync(slotFile, "utf8"));
+		assert.deepEqual(slotJson.projects, { "/both": { ...trust, lastCost: 2 }, "/slot": trust, "/main": trust, "/odd": trust });
+		assert.deepEqual(slotJson.oauthAccount, account("slot2"));
+		assert.deepEqual(JSON.parse(readFileSync(mainFile, "utf8")), main, "~/.claude.json is unchanged");
+	} finally { f.done(); }
+});
+
 test("with three slots and active 1, a live refresh token of slot 3 stops claude2 and claude3 before any change", () => {
 	const f = fixtureHome("1", ["1", "2", "3"]);
 	try {

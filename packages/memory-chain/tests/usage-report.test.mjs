@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { closeSync, fstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
@@ -138,8 +138,10 @@ test("the command writes the rows to a private file, and refuses bad arguments a
 	const text = { out: "", err: "" };
 	const io = { env: { HOME: root }, stdout: { write: (s) => { text.out += s; } }, stderr: { write: (s) => { text.err += s; } } };
 	assert.equal(await main(["--from", DAY, "--to", DAY, "--out", out], io), 0);
-	assert.equal(statSync(out).mode & 0o777, 0o600);
-	assert.ok(readFileSync(out, "utf8").trim().split("\n").every((line) => JSON.parse(line).day === DAY));
+	const file = openSync(out, "r");
+	t.after(() => closeSync(file));
+	assert.equal(fstatSync(file).mode & 0o777, 0o600);
+	assert.ok(readFileSync(file, "utf8").trim().split("\n").every((line) => JSON.parse(line).day === DAY));
 	assert.equal(await main(["--from", DAY, "--to", DAY, "--out", join(root, "no/such/rows.jsonl")], io), 1);
 	assert.match(text.err, /cannot write the --out file: ENOENT/);
 	for (const bad of [["--from"], ["--from", "2026-13-40"], ["--what", "x"], ["--from", "2026-01-03", "--to", DAY]]) assert.equal(await main(bad, io), 2);

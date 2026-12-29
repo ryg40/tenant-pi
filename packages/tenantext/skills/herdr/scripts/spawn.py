@@ -69,7 +69,8 @@ first message through ask.py that tells the session to read the file. The pane c
 Full edition: agy_skip has separate settings per space for coordinator starts (including handoffs) and task
 roles without --interactive. Each enabled launch gets --dangerously-skip-permissions and session-only
 trustedWorkspaces for the real --cwd. The launch JSON sets agy_skip to true.
-Prints one JSON line. Exit codes: 0 ready | 2 bad input
+Prints one JSON line. Exit codes: 0 ready | 2 bad input, or Claude Code does not trust the folder of --cwd (the owner
+  opens claude there one time and answers the question; this script sets no trust); nothing was started
   4 the agent stopped at a startup question | 1 start failed (the new pane is closed again)
   5 the inputs differ from the role models in force, nothing was started
 """
@@ -382,6 +383,18 @@ def check_account_program(account):
     if account is not None and not shutil.which(f"claude{account}"):
         from harness_claude import SLOT_INSTALL
         fail(f"the program claude{account} is not on PATH. Install it with: {SLOT_INSTALL}. No pane was started.")
+
+
+def check_folder_trust(r, cwd):
+    """Refuse (exit 2) a claude pane in a folder that Claude Code does not trust: it would stop at the trust question.
+    Only the owner answers that question; this script sets no trust. In doubt the start goes on."""
+    if r["harness"] != "claude":
+        return
+    from harness_claude import untrusted
+    if untrusted(cwd, r.get("account")):
+        fail(f"Claude Code does not trust the folder {cwd}. The owner opens `{program(r)}` one time in that folder and "
+             "answers the trust question (in a Git worktree the answer counts for the main checkout). Then start again. "
+             "No pane was started.")
 
 
 # ---------------------------------------------------------------------------
@@ -1502,7 +1515,8 @@ def render_methods(text, resources, role=None):
 
 
 def system_prompt(r, cfg=None):
-    text = open(os.path.join(SKILL, "roles", r["role"] + ".md"), encoding="utf-8").read().strip()
+    with open(os.path.join(SKILL, "roles", r["role"] + ".md"), encoding="utf-8") as f:
+        text = f.read().strip()
     text = render_methods(text, load_catalog(), r["role"])
     if r.get("strict"):
         text += ("\n\n## Strict launch\n\nThis session has hard tool limits. "
@@ -1512,7 +1526,8 @@ def system_prompt(r, cfg=None):
             text += ("\n\nYou are a primary session. The user talks to you directly. "
                      "Do the work and answer in the normal way. Do not use a task session result format.")
     else:
-        text += "\n\n" + open(os.path.join(SKILL, "roles", "contract.md"), encoding="utf-8").read().strip()
+        with open(os.path.join(SKILL, "roles", "contract.md"), encoding="utf-8") as f:
+            text += "\n\n" + f.read().strip()
     return text
 
 
@@ -1827,6 +1842,7 @@ def main():
     cwd = os.path.realpath(opts["cwd"])
     if opts["unattended"] and not (r["harness"] == "claude" and r["access"] == "write"):
         fail("--unattended applies only to claude with a write role")
+    check_folder_trust(r, cwd)
 
     if role_models:
         r["role_models"] = role_models  # the launch output and the pane record name the role models in force
@@ -1908,7 +1924,7 @@ def main():
     if err == "agent_not_ready":
         recorded = set_agent_meta(pane, r)
         print(json.dumps(dict(summary, pane_id=pane, placement=how, status="blocked", meta_recorded=recorded)))
-        print("The agent stopped at a startup question (for example folder trust). "
+        print("The agent stopped at a startup question (for example a login). "
               f"Read it with `herdr agent read {pane} --source visible`, show it to the user, and wait for the decision.",
               file=sys.stderr)
         print_screen(lambda: screen_tail(pane, 40), f"herdr agent read {pane} --source visible")
@@ -2180,7 +2196,7 @@ def spawn_in_app(me, r, opts, cwd, build):
         print(json.dumps(out))
         return
     print(json.dumps(dict(out, status="blocked" if state == "blocked" else "no status yet")))
-    print("The agent gave no ready status (for example a startup question such as folder trust). "
+    print("The agent gave no ready status (for example a startup question such as a login). "
           f"Read it with `hc read {address}`, show a question to the user, and wait for the decision.", file=sys.stderr)
     print_screen(lambda: core_screen_shown(address, 40), f"hc read {address}")
     sys.exit(EXIT["startup_question"])

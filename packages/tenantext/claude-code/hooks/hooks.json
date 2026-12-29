@@ -35,6 +35,26 @@
             "timeout": 5
           }
         ]
+      },
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "[ -n \"$HC_TERMINAL_ID\" ] && command -v python3 >/dev/null 2>&1 && python3 -I \"${CLAUDE_PLUGIN_ROOT}/scripts/session-record.py\" 2>/dev/null || :",
+            "timeout": 3
+          }
+        ]
+      }
+    ],
+    "SessionEnd": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "[ -n \"$HC_TERMINAL_ID\" ] && command -v python3 >/dev/null 2>&1 && python3 -I \"${CLAUDE_PLUGIN_ROOT}/scripts/session-record.py\" 2>/dev/null || :",
+            "timeout": 3
+          }
+        ]
       }
     ],
     "SubagentStart": [

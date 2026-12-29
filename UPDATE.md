@@ -31,13 +31,26 @@ Before the pull, check [the cases at the top of this page](#update). For two of 
 
    Each snapshot commit and its tag carry one update block. The block names the Pi pin, the package folders that need `npm ci --ignore-scripts`, and the install templates that changed. A pull over more than one snapshot brings more than one block, and `git log -1` shows only the last one. When the tag of a snapshot has a release entry on the release page of the repository, that entry holds the full release notes.
 
-3. Look at the line `Pi pin:` of each update block. When the Pi version changed, [install the tested version](INSTALL.md#install-pi) before step 4. Update each Pi that your profiles use: with the same `--prefix` as at its install, or without one when you used none. Do not change `PATH`.
+3. Look at the line `Pi pin:` of each update block. When the Pi version changed, install the new version before step 4:
+   1. Finish the work in your open Pi sessions and quit them. A session of the old version can fail after the installation.
+   2. Run only the install command of [Install Pi](INSTALL.md#install-pi), not the check below it. Update each Pi that your profiles use: with the same `--prefix` as at its install, or without one when you used none. Do not change `PATH`.
+   3. Check the Pi of each kit profile, also when you have only one: `python3 scripts/check_runtime.py --launcher ~/.local/bin/<name>`. For a profile without a kit launcher, use `--pi <full path of pi>` in place of `--launcher`. Give such a profile also `--runtime <full path of pi>` on each upgrade in step 4 ([The Pi executable](INSTALL.md#the-pi-executable)).
 4. Do [Refresh installed copies](#refresh-installed-copies), then come back for step 5. A pull changes files in the clone, not the copies in your home folder.
 5. Load the update in each open Pi session.
    - When no block shows a new Pi version, type `/reload`. Pi loads the changed extensions, skills and prompts again.
-   - When a block shows a new Pi version, quit the session and start it again. `/reload` keeps the old Pi version.
+   - When a block shows a new Pi version, start Pi again. Quit each session that is still open first: `/reload` keeps the old Pi version.
 
    On herdr-core, `python3 packages/tenantext/skills/herdr/scripts/open_sessions.py` lists the open sessions that loaded the kit before the last change, with the command for each. It changes nothing.
+
+### The way back
+
+After an update with a new Pi version, go back with both parts: the old tag of the kit and the old Pi. Step 3 replaces this page with its old version, so keep a copy open. These steps are not tested.
+
+1. While the new Pi still runs, choose a default model that the old Pi lists too. Before you go back to a Pi older than 1.11.0, also remove the entries with `type` from `models.json`: an older Pi reads such an entry as a chat model. No kit template uses `type` or `classifierModelOverrides`.
+2. Quit all Pi sessions.
+3. In the clone, run `git switch --detach <old tag>`. `git tag --sort=-creatordate` lists the tags, the newest first. Your own commits stay on your branch. Switch back to that branch before the next update.
+4. Run only the install command of [Install Pi](INSTALL.md#install-pi), with the same `--prefix` as before. It reads the old version from the old tag. Then check the Pi of each kit profile as in step 3 of the update.
+5. Run `npm ci --ignore-scripts` again in each package folder where the update needed it. See what changed with `git diff --name-only <new tag> HEAD`. `ORIG_HEAD` does not show the changes of this way back, because `git switch` leaves it as it was. Then do [Refresh installed copies](#refresh-installed-copies) from step 4 on, with `--runtime` for each profile without a kit launcher, and start Pi again.
 
 ## Refresh installed copies
 
@@ -63,6 +76,8 @@ Refresh only the parts that changed and that you use. Links into the clone need 
    ./install.sh --upgrade main --with walkr,agent-mail
    ```
 
+   Give a profile without a kit launcher also `--runtime <full path of pi>` on this upgrade ([The Pi executable](INSTALL.md#the-pi-executable)). Without it, the upgrade can use another Pi, or stop when no Pi is on your `PATH`.
+
    With Claude Code, then do [Update the plugins](#update-the-plugins) and come back for step 6. <!-- edition:full-line -->
 
 6. If you installed Walkr in a project, run `walkr setup` again from that project's root. This updates the project skills, `.pi/prompts` and the standard Walkr block in `AGENTS.md`. Then return to the kit root.
@@ -82,6 +97,8 @@ Refresh only the parts that changed and that you use. Links into the clone need 
 | `agy` (full edition only) | With `~/.gemini/config` in place, select `agy` for the hooks, allow rules and status line. Herdr integration needs `herdr` on `PATH`. Include `mcp-codemode` for its server entry. The [server list](docs/guides/agy.md#codemode-in-agy) stays yours. Start a new `agy` session. | <!-- edition:full-line -->
 
 ### One-time steps
+
+**2026-12-28, Claude Code names its session to `hc`.** With the [plugin update](#claude-code-plugins), the chat page of Pi Roam can send to a Claude Code session in a terminal of herdr-core. A new session gets this. A session that already runs keeps its old hooks, also after `/clear`: type `/reload-plugins` and then `/clear` in it, or start a new one. `/clear` starts an empty conversation. A hook of the Herdr app for the same record can stay. See [the session record](packages/tenantext/docs/claude-code.md#session-record). <!-- edition:full-line -->
 
 **2026-12-28, the command `herdr-place`.** It proposes a machine for a new Herdr space. An upgrade makes its link `~/.local/bin/herdr-place`. When you run no upgrade, make the link from the kit root:
 
@@ -419,7 +436,9 @@ Models:
 - The providers `huggingface`, `openrouter`, `opencode`, `opencode-go` and `vercel-ai-gateway` also lose some models. In several providers, models are added or the data of a model changes. No kit file names a removed model.
 - The catalogs of `anthropic`, `openai-codex` and `google-ai-ultra` are the same as in 1.11.0.
 
-After the update, compare the model names in your own settings, role sets and scripts with `pi --list-models`, and replace each name that is no longer listed.
+After the update, compare the chat model IDs in your own settings, role sets and scripts with `pi --list-models`. Run it in the profile that uses the provider, with its credential: a login, or a key in the environment. A provider without a credential shows no models; that does not mean that an ID is gone. Replace a chat model ID only when its provider shows models and the ID is not among them. The command lists chat models only, so keep role names, aliases and classifier models: their absence says nothing.
+
+Before you log in to Google AI Ultra, read about [its usage display](docs/guides/providers.md#google-ai-ultra), which is on by default. To return to Pi 1.11.0, follow [the way back](#the-way-back).
 
 Checked, and no kit change needed:
 
@@ -452,8 +471,6 @@ Checked, and no kit change needed:
 - No kit code reads the new `read` text of an image or the text "Tool X is not available as a direct tool call".
 - No kit profile configures Radius, so its default model and billing label change nothing. The footer of the kit does not show that label.
 - No kit file configures or works around these: the setting `markdown.showLinkUrls`, the box after a compaction, faster rendering, theme colors, the Windows shell lookup, the llama.cpp routing, the Gemini fixes of the providers `google` and `google-vertex`, and the retry of a Claude 5.6 request without strict tool schemas.
-
-Before a rollback: remove entries with `type` from `models.json`, because an older Pi reads such an entry as a chat model. No kit template uses `type` or `classifierModelOverrides`.
 
 Not verified: an interactive session, live MCP servers, and a live request to a 5.6 model or to `gemini-helium`.
 

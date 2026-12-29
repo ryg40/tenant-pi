@@ -18,6 +18,8 @@ import tempfile
 import time
 import unittest
 
+from caught_stderr import catch_stderr  # noqa: E402
+
 SKILL = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 AGY_CARDS = os.path.join(SKILL, "tests", "agy-cards")
 SPACE = "sp0test"
@@ -1787,7 +1789,7 @@ fcntl.flock = observe_lock
 
         def expect_refusal(target):
             before = watch.ledger_read(SPACE)["tasks"]
-            with contextlib.redirect_stderr(io.StringIO()) as err, self.assertRaises(SystemExit) as refused:
+            with catch_stderr(io.StringIO()) as err, self.assertRaises(SystemExit) as refused:
                 register_retry(target, write_reply)
             self.assertEqual(refused.exception.code, _CONTRACT["watch"]["exit"]["usage"]["code"])
             self.assertIn(target, err.getvalue())

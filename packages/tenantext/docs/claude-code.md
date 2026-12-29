@@ -85,6 +85,33 @@ Commands:
 
 `/plain` is a slash command backed by a script, so Claude Code sends its output through the model once. The command tells the model to print it verbatim.
 
+## Session record
+
+In a terminal of herdr-core, the plugin tells `hc` which Claude Code session runs there. A chat page needs this to send a text to the right session. Without the record, the chat of Pi Roam can only be read.
+
+`hc get <address> --json` shows the record as `records.desktop-chat`:
+
+| Field | Content |
+| --- | --- |
+| `app` | `claude-code` |
+| `title` | The session ID |
+| `msg` | The path of the session file |
+
+The ID and the path belong to this computer. The hook sends no request. Each program that can use `hc` on this computer can read the record.
+The chat page of Pi Roam reads it, and so does the chat of the Herdr app.
+
+The hook `session-record.py` writes the record at a start, a resume, `/clear` and a compaction, and clears it at the end of the session. A subagent and a `claude -p` run write nothing.
+After the plugin update, a new session gets the record. A session that already runs keeps its old hooks, also after `/clear`. Type `/reload-plugins` and then `/clear` in it, or start a new session. `/reload-plugins` alone writes no record, and `/clear` starts an empty conversation.
+
+The hook needs `python3`. Without it, there is no record and no error message. The hook prints nothing and stops waiting after 2 seconds.
+When it cannot find out whether an older record is still right, it clears the record. The chat then sends nothing until the next of these events.
+The Herdr app can bring its own hook for the same record. Both can stay: they take turns and write the same record.
+
+Pi and `agy` do not get this hook:
+
+- Pi: an extension of the chat writes the same record.
+- `agy`: the chat of Pi Roam reads only sessions of Pi and Claude Code, so nothing would use the record.
+
 ## Tenant Claude permission profile
 
 `tenant-claude` selects a permission mode separately from ordinary `claude` and Herdr launches.
@@ -303,7 +330,7 @@ Files:
 | --- | --- |
 | `.claude-plugin/marketplace.json` | Marketplace manifest at the package root (`packages/tenantext`) |
 | `claude-code/.claude-plugin/plugin.json` | Plugin manifest |
-| `claude-code/hooks/hooks.json` | `modules`: the panel module `panel.tsx`. A `SessionStart` and a `SubagentStart` hook without a matcher (plain language injection); `SessionStart` hooks, matcher `startup\|resume\|clear\|compact` (detached Travelr session job launcher, and the script rule of bash-mode while it is on) and matcher `startup\|resume\|clear` (the coordinator of the first tab, `coordinator-start.mjs`); `PreToolUse` hooks for `Bash` (command rules) and for the tools of bash-mode; one synchronous `Stop` hook for the optional dummies reminder and the opt-in owner-task rail; `UserPromptSubmit` for the rail; a `Stop` and a `UserPromptSubmit` hook for the carried goal (`goal-carry.mjs`); a `UserPromptSubmit` and a `PostToolUse` (`AskUserQuestion`) hook for the notes of typed texts (`duty-word.mjs`) |
+| `claude-code/hooks/hooks.json` | `modules`: the panel module `panel.tsx`. A `SessionStart` and a `SubagentStart` hook without a matcher (plain language injection); `SessionStart` hooks, matcher `startup\|resume\|clear\|compact` (detached Travelr session job launcher, and the script rule of bash-mode while it is on) and matcher `startup\|resume\|clear` (the coordinator of the first tab, `coordinator-start.mjs`); `PreToolUse` hooks for `Bash` (command rules) and for the tools of bash-mode; one synchronous `Stop` hook for the optional dummies reminder and the opt-in owner-task rail; `UserPromptSubmit` for the rail; a `Stop` and a `UserPromptSubmit` hook for the carried goal (`goal-carry.mjs`); a `UserPromptSubmit` and a `PostToolUse` (`AskUserQuestion`) hook for the notes of typed texts (`duty-word.mjs`); a `SessionStart` hook without a matcher and a `SessionEnd` hook for [the session record](#session-record) (`session-record.py`) |
 | `claude-code/scripts/end-turn-dialog.mjs` | Passes the action lines without context bullets to the coordinator for `AskUserQuestion`. The same reminder asks once for missing Owner bullets and for the `Only you: ` reason of a `Do` row. It also sends back a `Do` row that is only a command, a push or a message to a pane, when the row names nothing that only a person can do. The agent then does the step when it is permitted and ready, asks `Decide: Allow me to <step>`, or puts a sign-in command into a pane beside its own. After a refusal of the harness it only reports and asks. A row whose condition is not met waits. In doubt the row stays. A malformed report gets its exact cause back once instead, also after a dialog and with an open goal, but not while a handoff at the context limit is due or runs. When each row has a condition that does not start with "Before", it sends only that request. It sends none while the last goal entry in the last 8 MiB of the transcript holds an open `/goal`, and none while the handoff at the context limit is ordered or runs. `TENANTEXT_END_TURN_DIALOG=off` disables the reminder. `strict` sends it for each report with rows, also with conditions or an open goal. |
 | `claude-code/scripts/owner-popup-hook.mjs` | Checks the optional reminder before sending an allowed stop to the rail (`owner-popup/`). `~/.config/owner-popup/settings.json` enables the rail. |
 | `claude-code/scripts/session-start.mjs` | `SessionStart` and `SubagentStart` hook: emits the rule block as `additionalContext`, then records the run of a main session. A failed record does not remove the rules. Exits 0 on every path |
@@ -336,5 +363,6 @@ Files:
 | `claude-code/commands/free-review.md` | Backs `/tenantext:free-review` in Claude Code. Copy of `shared/commands/free-review.md`; a test asserts the two are identical |
 | `claude-code/scripts/coordinator-start.mjs`, `coordinator-start-run.mjs` | At the start of a session in a pane of the Herdr app, run `init.py --session-start` of the `herdr` skill (`LAYOUT.md`, "Session start"): a session in the first tab becomes the coordinator of its space. A plugin copy without skills takes `init.py` of the kit clone through the link `skills/herdr` of the Claude Code folder. Without that link, or with an older `init.py` that does not have the option, they do nothing: run `init.py` by hand. They skip `claude -p` runs, print nothing, and wait until 0.5 seconds after the start of Node at the latest |
 | `claude-code/scripts/duty-word.mjs`, `duty-word-run.mjs` | In a coordinator pane of the Herdr app, give each typed text and each answer of `AskUserQuestion` to `duty.py word` of the `herdr` skill (`SPAWN.md`, "Notes of typed texts"). They skip `claude -p` runs. `duty.py` leaves out subagents, cancelled dialogs, agent messages and the scheduled prompts that the transcript shows within 5 seconds. They print nothing on standard output. They wait until 0.8 seconds after the start of Node at the latest; a fault before that is one line on standard error, a later one is a missed note that `duty.py list` shows. A full disk, or a kill of the script after the hook left, leaves no trace |
+| `claude-code/scripts/session-record.py` | In a terminal of herdr-core, tells `hc` which session runs there. See [the session record](#session-record) |
 | `claude-code/commands/carried-goal.md` | Backs `/tenantext:carried-goal status\|pause\|resume\|clear` in Claude Code. The prompt hook of `goal-carry.mjs` applies the word; the model changes nothing |
 | `claude-code/build-skills.py` | Builds the generated `claude-code/skills/` from the skills that the kit manifest declares, with the licence texts |

@@ -27,7 +27,9 @@ export function safeText(value: unknown): string {
   if (typeof value !== "string") return "n/a";
   if (/(?:bearer\s|sk-|eyJ|access.?token|refresh.?token|api.?key|authorization|auth\.json|credentials|\.ssh|\.aws)/i.test(value)) return "[redacted]";
   for (const [key, secret] of Object.entries(process.env)) {
-    if (/(?:TOKEN|SECRET|PASSWORD|API_KEY|AUTHORIZATION)/i.test(key) && secret && secret.length >= 4 && value.includes(secret)) return "[redacted]";
+    // Only digits in a TOKEN variable are a count of tokens (MAX_THINKING_TOKENS), not a secret: they hide nothing.
+    if (secret && secret.length >= 4 && value.includes(secret) &&
+      (/SECRET|PASSWORD|API_KEY|AUTHORIZATION/i.test(key) || /TOKEN/i.test(key) && /\D/.test(secret))) return "[redacted]";
   }
   return value.replace(/[\x00-\x1f\x7f-\x9f\u2028\u2029\u202a-\u202e\u2066-\u2069]/g, "").slice(0, 256);
 }

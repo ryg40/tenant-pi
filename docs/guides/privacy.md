@@ -261,8 +261,8 @@ Sends, only in a detached background run under a lock file (a `python3` child ho
 Writes:
 
 - Removes a watch record whose process is gone or whose start is more than its timeout plus 10 minutes ago.
-- Shares `~/.cache/claude-pi-footer/` with `ops-footer`: writes `agy-session-<id>.json` (the transcript offset, token counts, the model name and alert times; no message text), `okknow.json`, `servr.json`, `health.json`, `codex-usage.json`, `copilot-usage.json`, `antigravity-usage.json`, `usage*.json` and empty `.lock` files (mode `0600`) that stay.
-- Deletes `agy-session-*.json` files older than 14 days.
+- Shares `~/.cache/claude-pi-footer/` with `ops-footer`: writes `agy-session-<id>.json` (the transcript path and offset, token counts, alert times, input fields such as the session ID and name, folder, model and cost, the printed rows of the last full run with folder, branch and the other values shown, their width, theme, folder, agent state and terminal address, and a SHA-256 of the input with the size and time of the transcript; no message text), `agy-session-<id>.run` (the process ID and start time of the run at work; removed when the run has saved its rows), `okknow.json`, `servr.json`, `health.json`, `codex-usage.json`, `copilot-usage.json`, `antigravity-usage.json`, `usage*.json` and empty `.lock` files (mode `0600`) that stay.
+- Before the first prompt, `<id>` is the terminal address. Deletes `agy-session-*` files of both kinds older than 14 days.
 
 The names of the Codex and Copilot files depend on the profile:
 
@@ -426,6 +426,18 @@ Reads: `commandr export run` reads what `watch` and `fleet` read, except the fre
 Writes: `export run` writes six files to `export/` in the state folder of Commandr, the folder with mode `0700` and the files with `0600`, so only your account and the administrator of the computer can read them. They hold names and keys of spaces, names of machines, pane addresses, roles, status, IDs of accounts, sizes, percentages, times, the class and state of each question and request, and the state and size of the last daily copy. They hold no text of a question, a request, an answer or a session, no alias of an account, no path and no error text. Each run replaces them, and the last ones stay.
 
 `commandr done` and `commandr digest add` add your text to `deliverables.jsonl` and `digest.jsonl` in the state folder (mode `0600`), and the next export copies all of these lines. They have no time limit. Put no secret into them. A program that you let read the export folder sees all of this.
+
+#### Coordinators before a handoff
+
+In a terminal of herdr-core, `handoff.py` of the `herdr` skill writes the label `skill.before` on the new coordinator terminal: it holds the session IDs and the paths of the session files of up to 20 earlier coordinators, and each program that can use `hc` on this computer can read it. No request is sent.
+
+<!-- edition:full -->
+#### Session record of Claude Code
+
+Full edition only. In a terminal of herdr-core, a hook of the `tenantext` plugin writes the session ID and the path of the session file into the record `desktop-chat` of that terminal. Each program that can use `hc` on this computer can read it; the chat page of Pi Roam does. The end of the session clears the record. No request is sent.
+
+The hook also keeps one small file per terminal, with a time and the last event and session ID, in `herdr-chat-pane-<uid>/` under `XDG_RUNTIME_DIR` or the temp folder. The folder has mode `0700`.
+<!-- /edition:full -->
 
 #### Goal of the owner
 

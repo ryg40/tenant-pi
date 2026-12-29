@@ -329,15 +329,17 @@ Each run needs a record with the exact commands, the versions, and each check as
    For the full edition:
 
    ```sh
-   python3 scripts/codeql_scan.py --ref portable --edition full
+   python3 scripts/codeql_scan.py --ref portable --edition full --extended
    ```
 
-   For the core edition, run `python3 scripts/codeql_scan.py --ref portable-core --edition core` instead. Then do run 1 of [the core test user on macOS](#core-test-user-on-macos) with this snapshot.
+   For the core edition, run `python3 scripts/codeql_scan.py --ref portable-core --edition core --extended` instead. Then do run 1 of [the core test user on macOS](#core-test-user-on-macos) with this snapshot.
 
-   Require exit 0 and `0 result(s)` for each edition:
+   Require exit 0 and `0 result(s)` on the line `edition <name>:`, not on the line `extended <name>:`:
 
    - Exit 1: fix each result in the code. Reset the local snapshot branch and tag as in step 4. Build a new snapshot.
    - Exit 2 or 3: no complete scan. Stop and fix the cause.
+
+   `--extended` also prints each place that the extended rule set finds. GitHub can run that set too, but these results do not change the exit code. Before the push, compare the places with the open and the dismissed alerts of the publication repository: use the `gh api` command of step 8 with `state=open`, then with `state=dismissed`. Review each place that is in neither list like a new alert of step 8.
 
    The script exports only the MIT-licensed publish set into a temporary folder and runs offline with `--no-download`.
 6. Before each public push, run the macOS job of the snapshot commit on a Mac of yours, from the development checkout. Run one job at a time. The example is for the full edition. For the core edition, use `--job core` and the branch `portable-core`. Before a push of the Herdr app, use `--job app --repo <checkout of the app>` and its snapshot commit.

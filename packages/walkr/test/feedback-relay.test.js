@@ -5,6 +5,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
+import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 import { JSDOM } from "jsdom";
 import { request, useScratchDir } from "./server-fixtures.js";
@@ -294,12 +295,17 @@ test("one of two starts takes the lock of a dead relay, and none takes the lock 
     child.kill("SIGKILL");
     return ended;
   })));
-  // The real command. The answer is true when it runs the queue, and false when it refuses.
+  // The real command. The answer is true when its first line says that it runs this queue, and false when it ends with no output. Any other output fails.
   const launch = async () => {
     const child = spawn(process.execPath, [fileURLToPath(new URL("../src/walkr-feedback.js", import.meta.url)), "relay", q.queue], { env: q.env, stdio: ["ignore", "pipe", "ignore"] });
     relays.add(child);
-    const runs = await Promise.race([once(child.stdout, "data").then(() => true), once(child, "exit").then(() => false)]);
-    return { child, runs };
+    // "close" comes after the last output, so a relay that prints and ends is not taken for a refusal.
+    const line = await Promise.race([once(createInterface({ input: child.stdout }), "line").then(([text]) => text), once(child, "close").then(() => null)]);
+    if (line !== null) {
+      const { event, queue } = JSON.parse(line);
+      assert.deepEqual({ event, queue }, { event: "started", queue: q.queue });
+    }
+    return { child, runs: line !== null };
   };
   for (let turn = 0; turn < 3; turn += 1) {
     const pair = await Promise.all([launch(), launch()]);

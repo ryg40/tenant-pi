@@ -27,6 +27,7 @@ os.environ.pop("HC_TERMINAL_ID", None)
 
 import _common  # noqa: E402
 import agy_skip  # noqa: E402
+from caught_stderr import catch_stderr  # noqa: E402
 from test_agy_harness import AgyCase  # noqa: E402
 from test_core_layout import FakeCore, spawn, terminal  # noqa: E402
 from test_role_set import (FAKE_AGY, FAKE_HC, FAKE_PI, PI_HEADER,  # noqa: E402
@@ -39,7 +40,7 @@ def run_cli(argv):
     """Run agy_skip.main(argv); return (exit code, stdout, stderr)."""
     out, err = io.StringIO(), io.StringIO()
     code = 0
-    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+    with contextlib.redirect_stdout(out), catch_stderr(err):
         try:
             agy_skip.main(argv)
         except SystemExit as exc:
@@ -254,7 +255,7 @@ class SpawnAgySkip(AgyCase):
                 mock.patch.object(spawn.subprocess, "run", return_value=ok_reply), \
                 mock.patch.object(sys, "argv", ["spawn.py", "--harness", "agy", "--role", "worker",
                                                 "--cwd", self.home]), \
-                contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                contextlib.redirect_stdout(out), catch_stderr(err):
             try:
                 spawn.main()
             except SystemExit as exc:
@@ -507,7 +508,7 @@ class RoleSetAgySkip(unittest.TestCase):
                         mock.patch.object(role_set.spawn, "STATE_DIR", self.state_dir),
                         mock.patch.object(role_set.spawn._common, "STATE_DIR", self.state_dir),
                         mock.patch.object(role_set.spawn._common, "MACHINE_CATALOG", self.env["HERDR_SKILL_RESOURCES"]),
-                        *patches, contextlib.redirect_stdout(out), contextlib.redirect_stderr(err)):
+                        *patches, contextlib.redirect_stdout(out), catch_stderr(err)):
                 stack.enter_context(ctx)
             try:
                 role_set.main(args)

@@ -3,6 +3,12 @@
 The `Google` row shows the remaining monthly allowance and the time until reset.
 This allowance is separate from the weekly Antigravity pool. Both meters share one footer row. <!-- edition:full-line -->
 
+Warning: The meter is on by default. After the login, it sends the access token of the plan to Google's usage endpoint, read-only. Google does not say whether a display like this one counts as an unofficial plugin, which can end the access to the plan in other apps. To keep the meter off from the start, write `{"enabled": false}` into `<profile>/google-ultra-usage/settings.json` before step 1.
+
+The provider guide says what Google does with prompts and code on this plan: see [Google AI Ultra](../../../docs/guides/providers.md#google-ai-ultra).
+
+Do steps 2 and 3 only when you leave the meter on. Without the meter, Pi has no `/usage` command of this kit.
+
 1. Run `/login google-ai-ultra` in Pi.
 2. Run `/reload` to load the meter with that login.
 3. Run `/usage` to see the remaining and used percentages, the local reset time and the share of usage by model.
@@ -28,5 +34,4 @@ A footer reads the file only at that path: a symbolic link or a file that is not
 The Claude Code status line shows the same row from this file only when the saved login has both coordinates of its public key (`dpopKey.x` and `dpopKey.y`). <!-- edition:full-line -->
 It reads only these two values of the login. It never uses the hash of the profile path, and it never contacts Google. <!-- edition:full-line -->
 
-The meter is on by default. Google does not say whether a display like this one counts as an unofficial plugin, which can end the access to the plan in other apps.
-To disable the meter, set `"enabled": false` in `<profile>/google-ultra-usage/settings.json` and run `/reload`.
+To turn the meter off later, set `"enabled": false` in `<profile>/google-ultra-usage/settings.json` and run `/reload`.

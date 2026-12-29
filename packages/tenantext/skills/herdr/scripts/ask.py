@@ -316,7 +316,8 @@ def print_reply(pane_id, reply, max_chars):
 def read_prompt(opts):
     if opts["file"]:
         try:
-            prompt = open(opts["file"], encoding="utf-8").read().strip()
+            with open(opts["file"], encoding="utf-8") as file:
+                prompt = file.read().strip()
         except OSError as exc:
             sys.exit(f"error: cannot read prompt file: {exc}")
     else:

@@ -29,6 +29,7 @@ spec = importlib.util.spec_from_file_location("ask_turns", os.path.join(SKILL, "
 ask = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(ask)
 import _common  # noqa: E402  (the module object that ask.py uses)
+from caught_stderr import catch_stderr  # noqa: E402
 
 
 def entry(role, text):
@@ -251,7 +252,7 @@ class NextStep(unittest.TestCase):
             err = io.StringIO()
             with self.subTest(argv=argv, stop=stop), mock.patch.object(ask, "main", side_effect=stop), \
                     mock.patch.object(ask, "SENT", sent), mock.patch.object(sys, "argv", ["ask.py", "p-2", *argv]), \
-                    contextlib.redirect_stderr(err), self.assertRaises(SystemExit) as caught:
+                    catch_stderr(err), self.assertRaises(SystemExit) as caught:
                 ask.run()
             self.assertEqual(caught.exception.code, steps[name]["code"])
             self.assertTrue(err.getvalue().endswith(f"next: {steps[name][case]}\n"), err.getvalue())
@@ -360,7 +361,10 @@ class WatchRecord(unittest.TestCase):
 
         def on_prompt():
             seen["folder"] = folder = _common.watch_dir()
-            seen["records"] = [json.load(open(os.path.join(folder, n))) for n in os.listdir(folder)]
+            seen["records"] = []
+            for n in os.listdir(folder):
+                with open(os.path.join(folder, n)) as f:
+                    seen["records"].append(json.load(f))
             pane.write(entry("user", "do the task"), entry("assistant", "Status: complete"))
             return 0, {}, ""
         pane.on_prompt = on_prompt

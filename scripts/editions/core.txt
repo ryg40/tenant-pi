@@ -47,6 +47,7 @@ packages/tenantext/test/claude-keychain.test.ts
 packages/tenantext/test/claude-panel.test.ts
 packages/tenantext/test/claude-permission-profile.test.ts
 packages/tenantext/test/claude-reply-colors.test.ts
+packages/tenantext/test/claude-session-record.test.ts
 packages/tenantext/test/claude-slot.test.ts
 packages/tenantext/test/claude-statusline.test.ts
 packages/tenantext/docs/claude-accounts.md

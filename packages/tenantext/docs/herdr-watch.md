@@ -161,6 +161,7 @@ These cases return an error result (`isError: true`). No watch starts:
 | Exit 1: the start failed. | The exit code, its meaning, the last 2000 characters of the standard error and of the output |
 | Exit 1 of an `agy` pane: an unconfirmed role turn can leave the pane open. | The same | <!-- edition:full-line -->
 | Exit 2: an input is not valid. Nothing was started. | The same |
+| Exit 2 of a `claude` pane: Claude Code does not trust the folder. Nothing was started. | The same. The standard error names the folder and the step of the user. | <!-- edition:full-line -->
 | Exit 4: the agent stopped at a startup question. The pane stays open. | The same, the pane id, the name, and a line that says that the question is the screen text at the end of the standard error. `spawn.py` prints that screen. The line names `last-reply.py` for an empty text. No `close:` command: the pane waits for the decision of the user. |
 | Exit 0, but no JSON line with `name` and `pane_id` | The same |
 | `spawn.py` runs longer than 180 seconds | The same. The extension sends `SIGTERM` to the process group of `spawn.py`, and `SIGKILL` after 5 seconds when it still runs. A new pane can stay open without a task. |

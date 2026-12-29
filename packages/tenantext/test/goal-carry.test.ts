@@ -258,9 +258,11 @@ test("the handoff row has the limit and the count of the order, and a task pane 
     const { limit, tokens } = JSON.parse(show(CLAUDE_ROW, [transcript], {}, terminal));
     return limit === undefined ? undefined : handoffRow(limit, tokens).text;
   };
-  const agy = (terminal = "tN") =>
-    show(AGY_LINE, [], { session_id: "c1", transcript_path: s.transcript, workspace: { current_dir: s.root } }, terminal)
+  const agy = (terminal = "tN") => {
+    rmSync(join(s.root, ".cache"), { recursive: true, force: true }); // no saved rows: each call is a full run
+    return show(AGY_LINE, [], { session_id: "c1", transcript_path: s.transcript, workspace: { current_dir: s.root } }, terminal)
       .split("\n").map(line => line.trim()).find(line => line.startsWith("handoff"));
+  };
   /** Adds rows. The last line has no line feed yet: the row and the order both read it. */
   const add = (...list: object[]) => appendFileSync(s.transcript, list.map(row => `\n${JSON.stringify(row)}`).join(""));
   // The same transcript gives the row and the order. A new state folder forgets the last order.
